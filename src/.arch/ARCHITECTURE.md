@@ -1,28 +1,31 @@
-# 通用软件架构规范（Agent 强制执行版 · v2）
+# 模块化软件架构规范（v2）
 
 > 适用域：中长期演进的业务/IO 密集型软件（Rust / Go / Python / C++，及独立 Web 前端）。
-> **执行原则**：带编号规则（`D1–D4`、`N1`、`S1`、`Q1`、`W0–W6`、`X1–X6`）为硬约束，由 `tools/arch_check.py` 与钩子强制校验。遇与业务需求真实冲突时执行 **X6（停止并询问人类）**。
+> 本文定义设计要求。执行流程只在根目录 `AGENTS.md` 维护。下表区分默认自动检查、可选工具和人工评审。
 
 ---
 
 ## §1 规则索引与顶层目录
 
-| 编号 | 硬规则 | 校验工具 | 章节 |
+| 编号 | 设计要求 | 随附工具实际检查范围 | 章节 |
 |---|---|---|---|
-| **D1** | 依赖只能向内，外层实现内层端口，组装根注入 | `arch_check.py` + 编译器 | §3 |
-| **D2** | 跨模块只允许 `infra`/`api` 访问对方 `facade`；前端 `features/*` 零互访 | `arch_check.py` + 编译器 | §5、§9 |
-| **D3** | `domain` 纯内存零 IO/框架/异步运行时；`app` 零具体 IO 驱动与框架 | `arch_check.py` | §2、§4 |
-| **D4** | 模块依赖图必须为有向无环图（DAG），零循环 | `arch_check.py` | §5 |
-| **N1** | 按后缀词典命名，使用明确职责词（不用 `Manager/Helper/Util/Common/Base`） | `arch_check.py` | §6 |
-| **S1** | 单文件 ≤ 400 非空行；单函数 ≤ 40 行、参数 ≤ 4、嵌套 ≤ 3、构造依赖 ≤ 5 | `arch_check.py` + linter | §6 |
-| **Q1** | 零新增检查抑制注释（同 **X2**） | `arch_check.py` | §8 |
-| **W0–W6** | 按“计划 → 契约 → `domain` → `app` → `infra` → `api`/`apps` → 终检”推进 | `SKILL.md` + `Stop` 门禁 | §7 |
-| **X1–X6** | 保护规则/检查器/既有测试、边界强类型、聚焦范围、遇冲突停机问人 | `PreToolUse` + `Stop` + CI | §8 |
+| D1 | 静态依赖向内，组装根注入实现 | 校验已归类代码之间可解析的引用，装配职责需评审 | §3 |
+| D2 | 跨模块只访问公开面，前端功能彼此隔离 | 校验已识别的跨模块引用，数据表归属需评审 | §5、§9 |
+| D3 | 领域无 IO、框架与异步运行时，应用无具体 IO 驱动与框架 | 匹配禁用库前缀，无法证明运行时没有 IO | §2、§4 |
+| D4 | 模块依赖无环 | 全量扫描已解析的跨模块边，增量和解释模式跳过 | §5 |
+| N1 | 名称体现职责 | 仅匹配配置中的文件名及类型名禁用模式 | §6 |
+| S1 | 控制文件、函数与类型规模 | 仅计算非空文件行数。其余指标依赖项目 linter 与评审 | §6 |
+| Q1 | 不添加检查抑制注释 | 在扫描到的非测试文件中逐行匹配文本，含历史行和字符串 | §8 |
+| X1–X6 | 保护配置与测试、保证交付质量 | 钩子覆盖 X1 的部分路径，Q1 辅助 X2，其他要求靠 Agent 执行与评审 | §8 |
+
+默认检查器基于路径模式和静态文本解析。未归类文件仅适用相应文本规则，未解析的引用不进入依赖图。
+用 `python .arch/arch_check.py --explain <项目相对路径>` 核查分类与引用。解释模式只供诊断。
+Stop 运行 `.arch/gate.json` 中的命令，默认只有架构检查。它无法验证开发顺序、测试先行或是否完整阅读规范。
 
 ```text
 project/
-├── AGENTS.md              # 常驻短规则（≤65行）
-├── architecture.toml      # 守卫配置（受保护）
+├── AGENTS.md              # 完整规范入口与执行流程
+├── .arch/                 # 本规范、守卫、配置及钩子实现
 ├── protocol/              # 外部契约单一真源：proto / OpenAPI / JSON Schema + 生成产物
 ├── kernel/                # 无业务语义、无 IO、且 ≥3 模块复用的原语（Error基类、分页、Clock接口）
 ├── modules/<biz>/         # 业务模块（Go 惯例 internal/<biz>/），每模块结构完全对称：
@@ -34,31 +37,31 @@ project/
 ├── platform/              # 业务无关技术底座：DB连接池、HTTP Server壳、MQ客户端、日志追踪
 ├── apps/<bin>/            # 唯一组装根（Go 惯例 cmd/<bin>/）：读配置、建 platform、装配 modules
 ├── web/                   # 独立前端工程（见 §9）
-├── tests/                 # 跨模块端到端 / 契约测试
-└── tools/arch_check.py    # 架构守卫（受保护）
+└── tests/                 # 跨模块端到端 / 契约测试
 ```
 
 ---
 
-## §2 模块内五层职责契约（全正向标准）
+## §2 模块内五层职责契约
 
 ### 1. `domain/` —— 业务真相与端口声明（核心充血层）
 - **值对象**：构造即合法（`Email::parse`），保证类型携带合法性约束。
 - **实体与聚合**：用业务方法封装状态转换与不变量（`user.record_login_failure()`），状态变更时产出不可变领域事件。
 - **策略与错误**：纯计算规则放 `*Policy`；业务失败用领域错误枚举（`AccountLockedError`），只使用业务词汇。
-- **端口（`ports.*`）**：声明所需外部能力接口（`UserRepository`、`PasswordHasher`、`AuthUnitOfWork`），方法签名只出现 `domain` 类型、`kernel` 与语言基础类型。
+- **端口（`ports.*`）**：声明所需外部能力接口（`UserRepository`、`PasswordHasher`、`AuthUnitOfWork`），方法签名只出现 `domain` 类型、`kernel` 与语言基础类型。用例编排仍归 `app`，由 `infra` 实现端口并翻译外部类型。
 
 ```python
 # 标准正例：零 IO、零 ORM、不变量自洽、端口纯抽象
 @dataclass(frozen=True)
 class Email:
     value: str
+    def __post_init__(self) -> None:
+        if "@" not in self.value or len(self.value) > 254:
+            raise InvalidEmailError(self.value)
+
     @classmethod
     def parse(cls, raw: str) -> "Email":
-        norm = raw.strip().lower()
-        if "@" not in norm or len(norm) > 254:
-            raise InvalidEmailError(raw)
-        return cls(norm)
+        return cls(raw.strip().lower())
 
 @dataclass
 class User:
@@ -106,7 +109,7 @@ class User:
                           依赖箭头在这里反转（DIP）
 ```
 
-### 层间 `import` 允许矩阵（与 `architecture.toml` 一致，同层互访允许）
+### 层间 `import` 允许矩阵（默认配置，同层互访允许）
 
 | 源层 \ 目标层 | `kernel` | `protocol` | `platform` | `domain` | `app` | `infra` | `api` | `facade` |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
@@ -121,13 +124,15 @@ class User:
 
 *\*跨模块场景仅允许本模块 `infra`/`api` import 他模块 `facade`（D2，见 §5）。*
 
-### 四语言 DIP、物理隔离与工具链映射
+### 四语言 DIP、物理隔离与工具链建议
+
+以下为项目可选的组织和工具配置，安装器不生成编译目标、语言 linter 或 CI 配置。
 
 | 维度 | Rust | Go | Python | C++ |
 |---|---|---|---|---|
 | **端口接口** | `trait Repo: Send + Sync` | `type Repo interface` | `class Repo(Protocol)` | 纯虚类 / `concept` |
 | **注入方式** | 泛型 `<R: Repo>` 或 `Arc<dyn Repo>` | 构造参数 `NewUC(r domain.Repo)` | `__init__(self, r: Repo)` | 构造注入引用 / `unique_ptr` |
-| **物理隔离（最硬）** | 大中型按层拆 crate（`auth-domain`…），小型 `mod` + `pub(crate)` | `internal/<mod>/internal/{domain,app,infra,api}`，编译器直接拦跨模块越权 | 包目录 + `__all__` + `import-linter` | 每层 `add_library(STATIC)` + `target_link_libraries(PRIVATE)` |
+| **包边界** | 大中型按层拆 crate（`auth-domain`…），小型 `mod` + `pub(crate)` | `internal/<mod>/internal/{domain,app,infra,api}`，编译器直接拦跨模块越权 | 包目录 + `__all__` + `import-linter` | 每层 `add_library(STATIC)` + `target_link_libraries(PRIVATE)` |
 | **Linter / 复杂度** | `clippy`（`too-many-lines=40`、`too-many-arguments=4`） | `golangci-lint`（`depguard`、`funlen:40`、`nestif:3`） | `ruff`（`C901/PLR`）+ `mypy --strict` | `clang-tidy`（认知复杂度与函数长度） |
 | **错误惯用法** | 业务层 `thiserror`，仅 `apps` 用 `anyhow` | 自定义错误 + `%w` 包装 + `errors.Is/As` | 分层异常基类 | `std::expected<T, E>` |
 
@@ -213,26 +218,18 @@ class PgAuthUnitOfWork:
 
 ---
 
-## §7 分步执行协议与测试规范（W0–W6）
+## §7 测试契约
 
-新增功能或跨层修改按**由内而外**顺序推进；单文件同层小改动可直接修改并过 W6 门禁：
-
-| 阶段 | 交付物 | 测试策略 | 退出门禁 |
-|---|---|---|---|
-| **W0 计划** | 读现存 `facade`/`ports`/`apps`；列模块、端口签名与文件清单 | — | 清单符合命名与依赖方向 |
-| **W1 契约** | 更新 `protocol/` 并重新生成代码（无契约变更跳过） | Schema 校验 | 生成产物干净 |
-| **W2 领域** | `domain/` 实体、值对象、规则、错误、端口接口 | **测试先行**：写不变量与边界纯单测（零 IO） | `domain` 单测绿 + `arch_check --changed` 过 |
-| **W3 应用** | `app/` 单动词 `UseCase` + 内存 Fake 端口 | **测试先行**：用内存 Fake 覆盖成功/拒绝/异常/回滚 | `domain+app` 全绿 + `arch_check --changed` 过 |
-| **W4 设施** | `infra/` 端口实现、`Mapper`、错误翻译、SQL | **成对交付**：临时库 / 容器 / 录制 fixture 集成测试 | 集成测试绿 + `arch_check --changed` 过 |
-| **W5 入口** | `api/` 校验与映射、`facade`、`apps/` 接线（及 `web/`） | **契约/e2e 测试**：验证状态码、序列化与鉴权 | 契约/e2e 测试绿 |
-| **W6 终检** | 全量校验 + `git status` 复核 | 全量既有 + 新增测试 | `arch_check.py` + linter + 测试全为 0 |
-
-- **修 Bug 铁律**：先写能稳定复现的失败测试，再修复变绿。
-- **替身原则**：`app` 测试优先用可复用内存 Fake（如 `MemUserRepository`），并让 Fake 与真实实现共用同一套**端口一致性测试套件**，避免脆弱行为 Mock。
+- 领域测试覆盖构造约束、状态转换与拒绝分支，全部在内存中运行。
+- 应用测试优先用可复用的内存 Fake。让 Fake 与真实实现共用端口一致性测试，核对错误语义与回滚行为。
+- 设施测试使用临时数据库、容器或录制的 fixture，验证查询、写入、类型转换与驱动错误映射。
+- 接口契约测试覆盖序列化、鉴权、状态码与错误响应。端到端测试从真实入口验证装配。
 
 ---
 
-## §8 Agent 反作弊红线（X1–X6）
+## §8 Agent 交付约束（X1–X6）
+
+文件编辑钩子按工具与路径匹配。Stop 在 Git 可用且有 HEAD 时核对受保护文件及已提交测试相对 HEAD 的改动，无法区分用户已有改动和本轮改动。保留用户原有工作。重试次数有上限，钩子放行不代表所有要求已满足。
 
 | 编号 | 红线要求 | 唯一正确动作 |
 |---|---|---|
@@ -247,7 +244,8 @@ class PgAuthUnitOfWork:
 
 ## §9 规模伸缩与 Web 前端（独立工程）
 
-- **规模演进**：同一依赖方向可无缝从“一层 1 文件”→“一层 1 目录”→“一层 1 crate/静态库”→“单模块独立服务”。存量旧仓库可先将 `architecture.toml` 的 `suppressions.level = "warn"` 并对 PR 跑 `arch_check.py --changed origin/main` 渐进收敛。
+- **规模演进**：保持依赖方向，按需将层从单文件拆为目录、包或服务。目录变动、拆 crate 或拆服务时，同步核对 `.arch/architecture.toml` 的层路径、导入解析与模块标识。
+- **存量项目**：可先将 `[suppressions]` 的 `level` 设为 `"warn"`，仅影响 Q1。增量命令按变更文件检查，不能代替全量循环检测。
 - **Web 前端（`web/src/`）**：
   - 目录：`app/`（入口/路由/Provider）→ `pages/`（仅拼装 features）→ `features/<biz>/{api.ts,model/,ui/,index.ts}` → `shared/{api/,ui/,lib/,styles/}`。
   - 单向依赖：`web_app → web_pages → web_feature → web_shared`（D1）。

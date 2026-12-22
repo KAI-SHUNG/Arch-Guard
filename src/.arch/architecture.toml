@@ -1,13 +1,13 @@
 # 架构守卫配置 —— 受保护文件：Agent 不得修改，变更需人类评审（CODEOWNERS）。
-# 规则说明见 docs/ARCHITECTURE.md；检查器见 tools/arch_check.py。
+# 规则说明见 .arch/ARCHITECTURE.md；检查器见 .arch/arch_check.py。
 #
 # 路径模式语法：  **  任意多级目录    *  单级内任意字符
 #                {a,b} 任选其一     {module} 捕获模块名（用于判断“是否跨模块”）
 
 [scan]
-exclude_dirs = [".git", ".agents", "target", "build", "dist", "out", "node_modules",
+exclude_dirs = [".git", ".arch", "target", "build", "dist", "out", "node_modules",
                 ".venv", "venv", "__pycache__", "vendor", "third_party", "gen", "generated"]
-exclude_files = ["tools/arch_check.py"]
+exclude_files = []
 test_globs = ["tests/**", "**/tests/**", "**/tests.rs", "**/testdata/**",
               "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/conftest.py",
               "**/*.test.{ts,tsx,js,jsx}", "**/*.spec.{ts,tsx,js,jsx}"]

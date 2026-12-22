@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """arch_check — 语言无关的架构守卫（Python / Go / Rust / C/C++ / TS·JS）。
 
-规则编号与 docs/ARCHITECTURE.md 一致：
+规则编号与 .arch/ARCHITECTURE.md 一致：
   D1 分层依赖    D2 跨模块访问    D3 层内禁用库    D4 模块循环依赖
   N1 禁用命名    S1 文件过长      Q1 检查抑制注释
 
 用法：
-  python tools/arch_check.py                     # 全量检查
-  python tools/arch_check.py --changed HEAD      # 只检查相对 HEAD 改动/新增的文件（跳过 D4）
-  python tools/arch_check.py --explain path/x.rs # 打印文件所属层及其依赖的解析结果
+  python .arch/arch_check.py                     # 全量检查
+  python .arch/arch_check.py --changed HEAD      # 只检查相对 HEAD 改动/新增的文件（跳过 D4）
+  python .arch/arch_check.py --explain path/x.rs # 打印文件所属层及其依赖的解析结果
 退出码：0 通过 / 1 存在 error / 2 配置或环境错误
 """
 from __future__ import annotations
@@ -482,23 +482,22 @@ class Checker:
 
 def git_changed(root: Path, base: str) -> set[str] | None:
     try:
-        diff = subprocess.run(["git", "diff", "--name-only", base], cwd=root, capture_output=True, text=True, check=True)
-        new = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"], cwd=root,
-                             capture_output=True, text=True, check=True)
+        diff = subprocess.check_output(["git", "diff", "--name-only", "-z", "--relative", base, "--", "."], cwd=root)
+        new = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=root)
     except (OSError, subprocess.CalledProcessError):
         return None
-    return {x.strip() for x in (diff.stdout + new.stdout).splitlines() if x.strip()}
+    return {os.fsdecode(x) for x in (diff + new).split(b"\0") if x}
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="架构守卫（规则见 docs/ARCHITECTURE.md）")
-    ap.add_argument("--root", default=".")
+    ap = argparse.ArgumentParser(description="架构守卫（规则见 .arch/ARCHITECTURE.md）")
+    ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     ap.add_argument("--config")
     ap.add_argument("--changed", metavar="BASE", help="只检查相对 BASE 改动/新增的文件")
     ap.add_argument("--explain", metavar="FILE", help="打印某文件的层归属与依赖解析")
     a = ap.parse_args(argv)
     root = Path(a.root).resolve()
-    cfg_path = Path(a.config) if a.config else root / "architecture.toml"
+    cfg_path = Path(a.config) if a.config else root / ".arch" / "architecture.toml"
     try:
         checker = Checker(root, tomllib.loads(cfg_path.read_text(encoding="utf-8")))
     except (OSError, tomllib.TOMLDecodeError, ConfigError, KeyError, re.error) as e:
@@ -523,4 +522,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main())
