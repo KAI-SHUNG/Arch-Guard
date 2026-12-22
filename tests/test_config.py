@@ -1,4 +1,5 @@
 """Project overrides, language profiles, upgrade and enforcement contracts."""
+import re
 import subprocess
 import sys
 import tomllib
@@ -190,3 +191,45 @@ commands = [["python", "-c", "print('ok')"]]
         self.assertNotIn("Traceback", failure.stderr)
         self.assertIn("config.toml", failure.stderr)
         self.assertFalse((self.root / "AGENTS.md").exists())
+
+    def test_commented_defaults_match_each_language(self):
+        defaults = tomllib.loads((INSTALL.parent / "src/.arch/defaults.toml").read_text(encoding="utf-8"))
+        for language, profile in defaults["profiles"].items():
+            with self.subTest(language=language):
+                target = self.root / language
+                target.mkdir()
+                subprocess.run([sys.executable, str(INSTALL), "init", str(target), "--language", language],
+                               capture_output=True, check=True)
+                template = (target / ".arch/config.toml").read_text(encoding="utf-8")
+                if language == "generic":
+                    self.assertEqual(template, (INSTALL.parent / "src/.arch/config.toml").read_text(encoding="utf-8"))
+                self.assertEqual(tomllib.loads(template), {"project": {"language": language}})
+                # Uncomment every section and option, leaving prose alone.
+                shown = tomllib.loads(re.sub(r"(?m)^# (?= *\[|\]|[a-z_]+ = )", "", template))
+                expected = {key: defaults[key] for key in ("rules", "limits", "gate", "protection")}
+                expected["project"] = {**defaults["project"], **profile, "language": language}
+                expected["naming"] = {"banned": defaults["naming"]["banned"]}
+                expected["scan"] = {"exclude": defaults["scan"]["exclude"]}
+                self.assertEqual(shown, expected)
+
+    def test_disabled_limits_and_independent_opt_in(self):
+        self.cli()
+        defaults = tomllib.loads(self.read(".arch/defaults.toml"))
+        self.assertEqual(defaults["limits"], dict(file_lines=400, function_lines=-1, parameters=-1,
+                                                 nesting=-1, public_methods=-1))
+        self.write("modules/foo/domain/cart.py", "class Cart:\n def add(self, a, b):\n  if a: return b")
+        for disabled in (-1, 0):  # Older projects used 0.
+            self.write(".arch/config.toml", f"[limits]\nparameters={disabled}\n")
+            self.assertEqual(self.check().returncode, 0)
+        self.write(".arch/config.toml", "[limits]\nparameters=1\n")
+        result = self.check()
+        self.assertIn("parameters = 2 > 1", result.stdout)
+        self.assertEqual(result.stdout.count("[S1]"), 1)
+        self.write(".arch/config.toml", "[limits]\nparameters=-2\n")
+        self.assertEqual(self.check().returncode, 2)
+
+    def test_rust_gate_checks_architecture_without_cargo(self):
+        self.cli("init", "--language=rust")
+        self.assertEqual(self.hook("codex", "Stop", {}), {})
+        self.write("crates/auth/src/domain/user.rs", "use std::fs;")
+        self.assertIn("[D3]", self.hook("codex", "Stop", {})["reason"])

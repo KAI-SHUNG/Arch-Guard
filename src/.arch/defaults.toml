@@ -38,11 +38,11 @@ suppressions = "error"       # Q1
 
 [limits]
 file_lines = 400
-# 函数和类型指标默认关闭，非 Python 语言使用启发式估算。
-function_lines = 0
-parameters = 0
-nesting = 0
-public_methods = 0
+# 以下四项用 -1 关闭，填正整数启用。非 Python 语言使用启发式估算。
+function_lines = -1
+parameters = -1
+nesting = -1
+public_methods = -1
 
 [gate]
 commands = []   # 追加到架构检查之后

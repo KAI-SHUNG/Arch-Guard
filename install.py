@@ -23,25 +23,26 @@ def encode_json(data):
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
 
-# Installation tips only. Runtime policy is resolved from the two TOML files.
-TIPS = {
-    "rust": ("识别 crates/<模块>/src 和 crates/<模块>-<层>/src", ["cargo", "test"]),
-    "python": ("识别 src/<包>/<模块>/<层>", ["python", "-m", "unittest", "discover"]),
-    "go": ("识别 internal/<模块>，入口位于 cmd/", ["go", "test", "./..."]),
-    "cpp": ("识别 src/<模块>/<层>", ["ctest", "--test-dir", "build"]),
-    "web": ("识别独立前端 src/ 下的 pages、features 和 shared", ["npm", "test"]),
-}
-TIPS["typescript"] = TIPS["javascript"] = TIPS["web"]
-
-
-def starter(language):
+def starter(defaults, language):
+    """Fill the template's one-line settings from the same policy the checker uses."""
     template = (SOURCE / ".arch/config.toml").read_text(encoding="utf-8")
-    if language == "generic":
-        return template
-    tip, command = TIPS[language]
-    return template.replace('language = "generic"  # 通用布局，仍扫描所有支持的语言',
-                            f'language = "{language}"  # {tip}').replace(
-                                '["python", "-m", "unittest", "discover"]', json.dumps(command))
+    selection = f'[project]\nlanguage = {json.dumps(language)}' if language else ""
+    policy = arch_config.resolve(defaults, selection)
+    lines = []
+    section = {}
+    for line in template.splitlines():
+        body = line.removeprefix("# ")
+        if body.startswith("[") and body.endswith("]"):
+            section = policy[body[1:-1]]
+        key, sep, rest = body.partition(" = ")
+        if sep and key in section:
+            old, marker, note = rest.partition("#")
+            value = json.dumps(section[key], ensure_ascii=False)
+            if marker:
+                value = value.ljust(max(len(old), len(value) + 2)) + marker + note
+            line = line.removesuffix(rest) + value
+        lines.append(line)
+    return "\n".join(lines) + "\n"
 
 
 def legacy_changes(old, gate, defaults):
@@ -199,7 +200,7 @@ class Installer:
         if self.path(rel).exists():
             content = self.read(rel)
         else:
-            content = starter(language or "generic")
+            content = starter(defaults, language)
             old_rel = ".arch/architecture.toml"
             old = tomllib.loads(self.read(old_rel).lstrip("\ufeff"))
             gate = self.settings(".arch/gate.json")
@@ -249,9 +250,10 @@ def main():
     parser.add_argument("action", choices=["init", "upgrade"])
     parser.add_argument("target", nargs="?", type=Path, default=Path.cwd())
     parser.add_argument("--agent", action="append", choices=AGENTS, help="repeat to select multiple clients")
-    parser.add_argument("--language", choices=["generic", *TIPS], help="初始目录布局，默认 generic")
-    args = parser.parse_args()
     try:
+        defaults = tomllib.loads((SOURCE / ".arch/defaults.toml").read_text(encoding="utf-8"))
+        parser.add_argument("--language", choices=list(defaults["profiles"]), help="初始目录布局，默认 generic")
+        args = parser.parse_args()
         install = Installer(args.target)
         if args.action == "upgrade" and not install.previous:
             parser.error("目标还没有安装 Arch-Guard，请先执行 init")

@@ -158,9 +158,10 @@ def brace_metrics(text, lang):
 
 
 def exceeded(text, lang, limits):
-    if not any(limits[key] for key in ("parameters", "function_lines", "nesting", "public_methods")):
+    # -1 disables a metric. Keep accepting 0 from earlier project configurations.
+    if not any(limits[key] > 0 for key in ("parameters", "function_lines", "nesting", "public_methods")):
         return
     measurements = python_metrics(text) if lang == "py" else brace_metrics(text, lang)
     for line, key, count in measurements:
-        if limits[key] and count > limits[key]:
+        if 0 < limits[key] < count:
             yield line, f"{key} = {count} > {limits[key]}"

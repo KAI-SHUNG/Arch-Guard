@@ -20,7 +20,7 @@
 
 默认检查器基于路径模式和静态文本解析。未归类文件仅适用相应文本规则，未解析的引用不进入依赖图。
 用 `python .arch/arch_check.py --explain <项目相对路径>` 核查分类与引用。解释模式只供诊断。
-Stop 先执行全量架构检查，再运行 `[gate].commands` 的附加命令。`[protection]` 控制额外保护路径和已提交测试。它无法验证开发顺序、测试先行或是否完整阅读规范。
+Stop 固定先运行 `python .arch/arch_check.py` 做全量架构检查，再按顺序运行 `[gate].commands` 的附加命令。默认 `commands = []`，只运行架构检查。`[protection]` 控制额外保护路径和已提交测试。钩子无法验证开发顺序、测试先行或是否完整阅读规范。
 
 ```text
 project/
@@ -213,7 +213,7 @@ class PgAuthUnitOfWork:
 
 ### 规模上限与错误翻译
 - **默认设计目标（S1）**：单文件 ≤ 400 非空行、单函数 ≤ 40 行、参数 ≤ 4（超出改用 `Command`/`Options`）、嵌套 ≤ 3（早返回）、公开方法 ≤ 7、构造依赖 ≤ 5、循环依赖 = 0。
-- **实际检查**由 `[limits]` 与 `[rules]` 控制。默认只启用 `file_lines = 400`。`function_lines`、`parameters`、`nesting`、`public_methods` 分别用正整数启用，0 关闭。Python 使用语法树，其余语言根据常见声明和花括号估算，构造依赖数由评审确认。
+- **实际检查**由 `[limits]` 与 `[rules]` 控制。默认只启用 `file_lines = 400`。`function_lines`、`parameters`、`nesting`、`public_methods` 默认均为 `-1`（关闭），分别用正整数启用。Python 使用语法树，其余语言根据常见声明和花括号估算，构造依赖数由评审确认。
 - **分层错误翻译**：`infra`（捕获驱动错 → 翻译为 `DomainError` 或脱敏 `InfraError`）→ `usecases`（透传或补用例错）→ `api`（`ErrorMapper` 映射协议状态码，对外隐藏堆栈与 SQL）。
 - **`kernel` 三条准入**：无业务语义 + 零外部 IO 依赖 + 已被 ≥ 3 个独立模块复用。`protocol` 为跨进程契约单一真源，生成产物不手改。
 

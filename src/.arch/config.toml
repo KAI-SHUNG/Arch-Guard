@@ -1,15 +1,15 @@
 # Arch-Guard 项目设置 · 升级保留此文件
-# 只写需要覆盖的项，删掉设置即可恢复 defaults.toml 中的默认值。
-# 示例已注释。启用时去掉节名和所需选项前的 #。同一节只写一次。
-# 表按键合并，列表整项替换。路径相对项目根目录，统一使用 /。
+# 注释显示初始化时的默认值。要覆盖某项，去掉节名和该项前的 #，同一节只写一次。
+# 删除覆盖项即可恢复当前默认值。表按键合并，列表整体替换。
+# 路径相对项目根目录，统一使用 /。
 
 [project]
-language = "generic"  # 通用布局，仍扫描所有支持的语言
+language = "generic"  # 选择目录布局，仍扫描所有支持的语言
 # 可选 generic、rust、go、python、cpp、typescript、javascript、web
-# 业务目录下每个子目录是一个模块。以下路径会补充通用布局。
-# modules = "backend/features"
-# apps = "bin"      # 可执行入口
-# web = "frontend"  # 包含 src/ 的前端目录，独立前端可填 "."
+# 以下目录补充通用布局。空字符串表示沿用所选语言的布局。
+# modules = ""          # 业务目录，每个子目录是一个模块
+# apps = ""             # 可执行入口目录
+# web = ""              # 包含 src/ 的前端目录，独立前端可填 "."
 
 # [rules]
 # 每项可用 error（阻止通过）、warn（仅提示）或 off（关闭）
@@ -17,35 +17,33 @@ language = "generic"  # 通用布局，仍扫描所有支持的语言
 # cross_module = "error"       # 跨模块访问
 # forbidden_imports = "error"  # 禁用库
 # cycles = "error"             # 模块环，仅全量
-# naming = "warn"              # 文件名和类型名
-# size = "warn"                # 规模限制
+# naming = "error"             # 文件名和类型名
+# size = "error"               # 规模限制
 # suppressions = "error"       # 抑制检查的注释
 
 # [limits]
 # file_lines = 400  # 文件非空行上限，测试文件除外
-# 以下四项默认关闭（0）。Python 使用语法树，其他语言近似估算，建议先设 size = "warn"。
-# function_lines = 40  # 从函数声明到末行，含空行
-# parameters = 4       # 形参数量
-# nesting = 3          # 函数内控制结构的嵌套深度
-# public_methods = 7   # 同文件内单个类型的公开方法数
+# 以下四项中，-1 表示关闭，填正整数启用。Python 使用语法树，其他语言近似估算。
+# function_lines = -1  # 从函数声明到末行，含空行
+# parameters = -1      # 形参数量
+# nesting = -1         # 函数内控制结构的嵌套深度
+# public_methods = -1  # 同文件内单个类型的公开方法数
 
 # [naming]
 # 禁用的文件名或类型名后缀。启用此行会替换内置词表。
-# banned = ["Manager", "Helper", "Util", "Common", "Base"]
+# banned = ["Manager", "Helper", "Util", "Common", "Base", "Misc", "Stuff"]
 
 # [scan]
 # 在通用排除项之外，跳过目录或文件。** 可跨多级目录。
-# exclude = ["vendor/", "build/**", "src/generated.py"]
+# exclude = []
 
 # [gate]
-# Stop 先执行架构检查，再按顺序运行这些命令。每条命令单独一行，参数分开写。
-# commands = [
-#   ["python", "-m", "unittest", "discover"],
-# ]
+# Stop 固定先运行 python .arch/arch_check.py，再按顺序运行附加命令。
+# commands = []    # 默认无附加命令。每条命令写成一个数组，命令名和参数分开写。
 # max_retries = 3  # 检查失败后允许 Agent 继续修复的次数
-# timeout = 540    # 所有命令共享的秒数，范围 1 到 540
+# timeout = 540    # 架构检查与附加命令共享的秒数，范围 1 到 540
 
 # [protection]
 # committed_tests = true           # 保护 HEAD 中已有的测试
-# additional_paths = ["contracts/**"]   # 补充受保护路径，例如团队维护的契约
+# additional_paths = []            # 补充受保护路径，例如团队维护的契约
 # allow_protected_changes = false  # 设为 true 会放开受保护路径，测试由 committed_tests 单独控制

@@ -132,8 +132,10 @@ def validate(cfg):
         if level not in ("error", "warn", "off"):
             raise ValueError(f"rules.{key} 应为 error、warn 或 off")
     for key, limit in cfg["limits"].items():
-        if limit < 0 or (key == "file_lines" and not limit):
-            raise ValueError(f"limits.{key} 超出范围")
+        if key == "file_lines" and limit < 1:
+            raise ValueError("limits.file_lines 必须是正整数")
+        if limit < -1:
+            raise ValueError(f"limits.{key} 应为正整数或 -1（关闭）")
     gate = cfg["gate"]
     if gate["max_retries"] < 1:
         raise ValueError("gate.max_retries 必须是正整数")
