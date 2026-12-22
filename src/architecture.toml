@@ -1,0 +1,137 @@
+# 架构守卫配置 —— 受保护文件：Agent 不得修改，变更需人类评审（CODEOWNERS）。
+# 规则说明见 docs/ARCHITECTURE.md；检查器见 tools/arch_check.py。
+#
+# 路径模式语法：  **  任意多级目录    *  单级内任意字符
+#                {a,b} 任选其一     {module} 捕获模块名（用于判断“是否跨模块”）
+
+[scan]
+exclude_dirs = [".git", ".agents", "target", "build", "dist", "out", "node_modules",
+                ".venv", "venv", "__pycache__", "vendor", "third_party", "gen", "generated"]
+exclude_files = ["tools/arch_check.py"]
+test_globs = ["tests/**", "**/tests/**", "**/tests.rs", "**/testdata/**",
+              "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/conftest.py",
+              "**/*.test.{ts,tsx,js,jsx}", "**/*.spec.{ts,tsx,js,jsx}"]
+
+# ---------------------------------------------------------------- 层定义（自上而下，首个匹配生效）
+# 模块内各层必须排在 facade 之前；兼容以下布局：
+#   modules/auth/domain/...           （通用）
+#   src/<pkg>/modules/auth/domain/... （Python src 布局）
+#   modules/auth/src/domain/...       （Rust：每模块一个 crate）
+#   internal/auth/internal/domain/... （Go：用 internal 由编译器强制模块边界）
+#   modules/auth/domain.rs            （小项目：一层一个文件）
+[[layers]]
+name = "domain"
+paths = ["**/{modules,internal}/{module}/{,src/,internal/}domain{/**,.*}"]
+
+[[layers]]
+name = "app"
+paths = ["**/{modules,internal}/{module}/{,src/,internal/}app{/**,.*}"]
+
+[[layers]]
+name = "infra"
+paths = ["**/{modules,internal}/{module}/{,src/,internal/}infra{/**,.*}"]
+
+[[layers]]
+name = "api"
+paths = ["**/{modules,internal}/{module}/{,src/,internal/}api{/**,.*}"]
+
+[[layers]]
+name = "facade"   # 模块根目录下的直接文件：mod.rs / lib.rs / module.go / __init__.py / index.ts
+paths = ["**/{modules,internal}/{module}", "**/{modules,internal}/{module}/*", "**/modules/{module}/src/*"]
+
+[[layers]]
+name = "kernel"
+paths = ["**/kernel/**"]
+
+[[layers]]
+name = "protocol"
+paths = ["**/protocol/**"]
+
+[[layers]]
+name = "platform"
+paths = ["**/platform/**"]
+
+[[layers]]
+name = "apps"
+paths = ["{apps,cmd}/**", "**/src/bin/**", "**/src/main.rs"]
+
+[[layers]]
+name = "web_app"
+paths = ["web/src/app/**"]
+
+[[layers]]
+name = "web_pages"
+paths = ["web/src/pages/**"]
+
+[[layers]]
+name = "web_feature"
+paths = ["web/src/features/{module}/**"]
+
+[[layers]]
+name = "web_shared"
+paths = ["web/src/shared/**"]
+
+# ---------------------------------------------------------------- D1：同模块内可依赖的层（同层互相依赖总是允许）
+[allow]
+kernel      = []
+protocol    = []
+platform    = ["kernel"]
+domain      = ["kernel"]
+app         = ["domain", "kernel"]
+infra       = ["domain", "kernel", "platform", "protocol"]
+api         = ["app", "domain", "kernel", "platform", "protocol"]
+facade      = ["domain", "app", "infra", "api", "kernel", "platform", "protocol"]
+apps        = ["*"]
+web_shared  = []
+web_feature = ["web_shared"]
+web_pages   = ["web_feature", "web_shared"]
+web_app     = ["web_pages", "web_feature", "web_shared"]
+
+# ---------------------------------------------------------------- D2：跨模块访问
+[cross_module]
+sources = ["infra", "api"]   # 只有这些层可以访问别的模块（apps 不属于模块，不受此限）
+targets = ["facade"]         # 且只能访问对方的 facade
+
+# ---------------------------------------------------------------- D3：层内禁用的库（前缀匹配；@组名 引用下方分组）
+[forbid_imports]
+domain = ["@io", "@async_runtime"]
+app    = ["@io"]
+
+[import_groups]
+io = [
+  # Rust
+  "std::fs", "std::net", "std::process", "std::env", "sqlx", "diesel", "sea_orm", "reqwest",
+  "hyper", "axum", "actix_web", "tonic", "redis", "rusqlite",
+  # Go
+  "os", "os/exec", "net/http", "net/rpc", "net/smtp", "database/sql", "github.com/jackc/pgx",
+  "gorm.io", "github.com/redis", "google.golang.org/grpc",
+  # Python
+  "subprocess", "socket", "sqlite3", "sqlalchemy", "psycopg", "psycopg2", "requests", "httpx",
+  "aiohttp", "django", "fastapi", "flask", "redis", "boto3", "grpc",
+  # C / C++
+  "fstream", "filesystem", "sqlite3.h", "curl/curl.h", "boost/asio", "boost/beast", "grpcpp",
+]
+async_runtime = ["tokio", "async_std", "asyncio", "trio"]
+
+# ---------------------------------------------------------------- N1：禁用命名
+[naming]
+scope = ["**/modules/**", "**/internal/**", "**/platform/**", "**/kernel/**", "web/src/**"]
+banned_file_stem = '(?i)(^|[_\-.])(managers?|helpers?|utils?|misc|common|base|stuff)$|[a-z](manager|helpers?|utils?)$'
+banned_type = '\b(?:class|struct|type|interface|trait|enum)\s+\w*(?:Manager|Helpers?|Utils?)\b'
+
+# ---------------------------------------------------------------- S1：文件长度（函数级限制交给各语言 linter，见 SPEC §9）
+[size]
+max_file_lines = 400
+scope = ["**"]
+
+# ---------------------------------------------------------------- Q1：检查抑制注释（存量项目可先设为 "warn"）
+[suppressions]
+level = "error"
+pattern = '#!?\[allow\(|//\s*nolint|NOLINT|#\s*noqa|#\s*type:\s*ignore|#\s*pylint:\s*disable|eslint-disable|@ts-ignore|@ts-nocheck|@ts-expect-error|#\s*pragma:\s*no\s*cover'
+allow_files = []
+
+# ---------------------------------------------------------------- import 解析
+[resolve]
+python_roots = ["", "src"]
+cpp_include_roots = ["", "include", "src"]
+ts_aliases = { "@/" = "web/src/" }
