@@ -2,7 +2,7 @@
 
 给 AI 编程助手和开发者共用的架构规范、静态检查器和项目钩子。默认采用模块化单体，适合需要长期演进、包含业务规则和外部 IO 的应用，可配独立 Web 前端。
 
-**按业务拆模块，模块内按职责分层，依赖指向业务规则。** 例如 `AuthHandler` 的归属是 `modules/auth/api/`，登录用例在 `auth/app/`，账户锁定规则在 `auth/domain/`。切换数据库时，改动集中在 `auth/infra/` 和启动装配处。
+**按业务拆模块，模块内按职责分层，依赖指向业务规则。** 例如 `AuthHandler` 的归属是 `modules/auth/api/`，登录用例在 `auth/usecases/`，账户锁定规则在 `auth/domain/`。切换数据库时，改动集中在 `auth/infra/` 和启动装配处。
 
 [完整架构规范](src/.arch/ARCHITECTURE.md) · [Agent 入口](src/AGENTS.md) · [默认规则](src/.arch/architecture.toml) · [安装器](install.py)
 
@@ -47,6 +47,8 @@ my-project/
 
 升级会更新规范、检查器、适配器和受管技能，保留已有 `architecture.toml` 和 `gate.json`。请把项目专属指令写在 `AGENTS.md` 的 Arch-Guard 标记区块之外。安装器保留已有 `CLAUDE.md` 内容，合并各客户端 JSON 配置。遇到同名的非受管技能或无法解析的配置时，会在写入前报错。
 
+**旧项目迁移**　升级保留项目配置。采用新目录名时，请同步重命名后端用例目录及其导入，并在 `.arch/architecture.toml` 的 `[[layers]]`、`[allow]` 和 `[forbid_imports]` 中将原用例层统一改为 `usecases`。顶层 `apps/` 和前端 `web/src/app/` 保持不变。
+
 ### 检查接入效果
 
 在目标项目根目录选择一个真实业务文件，先核对其模块、层和引用解析。
@@ -70,20 +72,20 @@ python .arch/arch_check.py
 flowchart LR
     apps["apps · 组装根"] --> api["api · 入站适配"]
     apps --> infra["infra · 出站适配"]
-    api --> app["app · 用例编排"]
-    app --> domain["domain · 规则与端口"]
+    api --> usecases["usecases · 用例编排"]
+    usecases --> domain["domain · 规则与端口"]
     infra --> domain
     infra --> platform["platform · 技术设施"]
     domain --> kernel["kernel · 共享原语"]
     api --> protocol["protocol · 外部契约"]
 ```
 
-图中箭头表示主要静态依赖。运行时，应用通过注入的端口调用具体实现。全部允许关系见[规范 §3](src/.arch/ARCHITECTURE.md#3-依赖方向与依赖反转d1-核心)。
+图中箭头表示主要静态依赖。运行时，用例通过注入的端口调用具体实现。全部允许关系见[规范 §3](src/.arch/ARCHITECTURE.md#3-依赖方向与依赖反转d1-核心)。
 
 | 位置 | 职责与约束 |
 |---|---|
 | `modules/<业务>/domain` | 实体、值对象、业务规则、事件和端口。保持纯内存，只依赖共享原语 |
-| `app` | 按业务动作组织用例，编排权限、事务和结果，依赖领域与共享原语 |
+| `usecases` | 按业务动作组织用例，编排权限、事务和结果，依赖领域与共享原语 |
 | `infra` | 实现端口，处理数据访问、第三方调用和跨模块适配。独立维护持久化模型 |
 | `api` | 校验请求、调用用例、映射响应。可引用领域类型、协议与平台设施，业务判断归领域层 |
 | 模块根 `facade` | 只导出必要的查询、事件和装配工厂。跨模块只允许 `infra/api` 引用对方公开面 |
@@ -94,15 +96,15 @@ flowchart LR
 
 以订单确认前查询客户状态为例，`CustomerDirectory.is_active` 是订单模块需要的能力。
 
-- **初版**允许 `order/app` 定义这项能力，再由 `apps/` 将客户模块的公开接口接进来。
-- **当前约定**在 `order/domain/ports` 定义接口，由 `order/infra` 调用 `customer` 的公开面并转换类型，`apps/` 负责注入。`order/app` 仍负责决定何时查询。
+- **初版**允许订单模块的用例层定义这项能力，再由 `apps/` 将客户模块的公开接口接进来。
+- **当前约定**在 `order/domain/ports` 定义接口，由 `order/infra` 调用 `customer` 的公开面并转换类型，`apps/` 负责注入。`order/usecases` 仍负责决定何时查询。
 
-两者都能实现依赖反转。统一端口位置后，新增适配器有固定去处，`infra` 也无需反向依赖 `app`。代价是仅服务用例编排的接口也会进入领域目录。对于纯计算库或小型工具，可以保留依赖原则，按实际边界裁剪目录。
+两者都能实现依赖反转。统一端口位置后，新增适配器有固定去处，`infra` 也无需反向依赖 `usecases`。代价是仅服务用例编排的接口也会进入领域目录。对于纯计算库或小型工具，可以保留依赖原则，按实际边界裁剪目录。
 
 ### 演进与质量
 
 - **跨模块**保持有向无环。同步查询走窄接口，异步通知走事件。各模块拥有自己的表，避免跨模块直接读写。
-- **边界类型**分别表达传输、领域与存储语义，适配器负责转换和错误翻译。领域用纯单测，应用用内存 Fake，设施与入口用集成和契约测试。
+- **边界类型**分别表达传输、领域与存储语义，适配器负责转换和错误翻译。领域层做纯单元测试，用例层使用内存 Fake，设施与入口做集成和契约测试。
 - **语言映射**可用 Rust trait、Go interface、Python Protocol 或 C++ 抽象接口实现端口。小项目从单文件起步，拆成目录或包时重新核对路径规则。
 - **Web** 可独立构建。`web/src/app → pages → features → shared`，页面组合功能，功能之间不直接导入。客户端类型由协议生成，全局样式集中管理。
 - **职责和规模**用职责后缀明确角色。默认文件上限为 400 非空行。函数长度、嵌套、参数和公开方法等指标见完整规范，需项目工具或评审落实。

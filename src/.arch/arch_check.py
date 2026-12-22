@@ -36,7 +36,7 @@ LANG_BY_EXT = {
 
 HINTS = {
     "D1": "内层不能依赖外层。需要外层能力时：在 domain/ports 定义接口 → infra 实现 → facade/apps 注入（SPEC §3）。",
-    "D2": "跨模块只能 import 对方 facade，且只能在 infra/api 中；domain/app 需要时，在本模块 domain/ports 定义端口，由 infra 适配器调用对方 facade（SPEC §5）。前端：feature 之间禁止互相 import，共享部分下沉到 shared（SPEC §9）。",
+    "D2": "跨模块只能由 infra 或 api 引用对方 facade。domain 或 usecases 需要外部能力时，在本模块 domain/ports 定义端口，由 infra 适配器调用对方 facade（SPEC §5）。前端 feature 之间禁止互相 import，共享部分下沉到 shared（SPEC §9）。",
     "D3": "该层禁止直接使用 IO/框架库。把这段代码移到 infra，并通过 domain/ports 端口访问（SPEC §2、§4）。",
     "D4": "模块间存在循环依赖。改用领域事件解耦，或把共同部分抽成新模块（SPEC §5）。",
     "N1": "禁止模糊命名。按 SPEC §6 后缀词典重命名，并按动词拆分职责。",

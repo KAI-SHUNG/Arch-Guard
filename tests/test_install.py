@@ -57,6 +57,47 @@ class Installation(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("[D3]", result.stdout)
 
+    def test_usecases_layouts_and_distinct_entry_points(self):
+        self.cli()
+        cases = {
+            "modules/auth/usecases/login.py": "usecases",
+            "src/shop/modules/auth/usecases/login.py": "usecases",
+            "modules/auth/src/usecases/login.rs": "usecases",
+            "modules/order/usecases.rs": "usecases",
+            "internal/auth/internal/usecases/login.go": "usecases",
+            "modules/auth/usecases/login.cpp": "usecases",
+            "apps/server/main.py": "apps",
+            "web/src/app/router.ts": "web_app",
+        }
+        for path, layer in cases.items():
+            with self.subTest(path=path):
+                self.write(path, "")
+                result = self.check("--explain", path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"层={layer} ", result.stdout)
+
+    def test_usecases_dependency_rules_and_io_ban(self):
+        self.cli()
+        usecase = "modules/auth/usecases/login.py"
+        self.write("modules/auth/domain/user.py", "class User: pass")
+        self.write("kernel/ids.py", "UserId = int")
+        self.write(usecase, "from ..domain.user import User\nfrom kernel.ids import UserId")
+        self.write("modules/auth/api/handler.py", "from ..usecases import login")
+        self.write("modules/auth/__init__.py", "from .usecases import login")
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        self.write("modules/auth/infra/db.py", "")
+        self.write("modules/billing/__init__.py", "")
+        self.write("modules/auth/domain/user.py", "from ..usecases import login")
+        self.write(usecase, "from ..infra import db\nimport modules.billing\nimport sqlite3")
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("[D1] domain → usecases", result.stdout)
+        self.assertIn("[D1] usecases → infra", result.stdout)
+        self.assertIn("[D2] modules/auth/usecases", result.stdout)
+        self.assertIn("[D3] usecases", result.stdout)
+
     def test_repeat_install_and_upgrade_preserve_user_files(self):
         self.write("AGENTS.md", "项目规则\n")
         self.write("CLAUDE.md", "Claude rules\n")

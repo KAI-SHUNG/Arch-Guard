@@ -24,8 +24,8 @@ name = "domain"
 paths = ["**/{modules,internal}/{module}/{,src/,internal/}domain{/**,.*}"]
 
 [[layers]]
-name = "app"
-paths = ["**/{modules,internal}/{module}/{,src/,internal/}app{/**,.*}"]
+name = "usecases"
+paths = ["**/{modules,internal}/{module}/{,src/,internal/}usecases{/**,.*}"]
 
 [[layers]]
 name = "infra"
@@ -77,10 +77,10 @@ kernel      = []
 protocol    = []
 platform    = ["kernel"]
 domain      = ["kernel"]
-app         = ["domain", "kernel"]
+usecases    = ["domain", "kernel"]
 infra       = ["domain", "kernel", "platform", "protocol"]
-api         = ["app", "domain", "kernel", "platform", "protocol"]
-facade      = ["domain", "app", "infra", "api", "kernel", "platform", "protocol"]
+api         = ["usecases", "domain", "kernel", "platform", "protocol"]
+facade      = ["domain", "usecases", "infra", "api", "kernel", "platform", "protocol"]
 apps        = ["*"]
 web_shared  = []
 web_feature = ["web_shared"]
@@ -94,8 +94,8 @@ targets = ["facade"]         # 且只能访问对方的 facade
 
 # ---------------------------------------------------------------- D3：层内禁用的库（前缀匹配；@组名 引用下方分组）
 [forbid_imports]
-domain = ["@io", "@async_runtime"]
-app    = ["@io"]
+domain   = ["@io", "@async_runtime"]
+usecases = ["@io"]
 
 [import_groups]
 io = [

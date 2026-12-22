@@ -11,7 +11,7 @@
 |---|---|---|---|
 | D1 | 静态依赖向内，组装根注入实现 | 校验已归类代码之间可解析的引用，装配职责需评审 | §3 |
 | D2 | 跨模块只访问公开面，前端功能彼此隔离 | 校验已识别的跨模块引用，数据表归属需评审 | §5、§9 |
-| D3 | 领域无 IO、框架与异步运行时，应用无具体 IO 驱动与框架 | 匹配禁用库前缀，无法证明运行时没有 IO | §2、§4 |
+| D3 | 领域无 IO、框架与异步运行时，用例层无具体 IO 驱动与框架 | 匹配禁用库前缀，无法证明运行时没有 IO | §2、§4 |
 | D4 | 模块依赖无环 | 全量扫描已解析的跨模块边，增量和解释模式跳过 | §5 |
 | N1 | 名称体现职责 | 仅匹配配置中的文件名及类型名禁用模式 | §6 |
 | S1 | 控制文件、函数与类型规模 | 仅计算非空文件行数。其余指标依赖项目 linter 与评审 | §6 |
@@ -30,7 +30,7 @@ project/
 ├── kernel/                # 无业务语义、无 IO、且 ≥3 模块复用的原语（Error基类、分页、Clock接口）
 ├── modules/<biz>/         # 业务模块（Go 惯例 internal/<biz>/），每模块结构完全对称：
 │   ├── domain/            # 实体、值对象、业务规则、领域事件、领域错误、端口接口（纯内存零IO）
-│   ├── app/               # 单动词 UseCase、Command/Query/Result、事务编排
+│   ├── usecases/          # 单动词 UseCase、Command/Query/Result、事务编排
 │   ├── infra/             # 出站适配器：端口实现（DB/缓存/第三方SDK/跨模块ACL）、Row/Mapper
 │   ├── api/               # 入站适配器：HTTP/gRPC/CLI/MQ消费者、DTO校验与错误映射
 │   └── module.*           # facade：极简对外出口 + 本模块内部装配函数
@@ -48,7 +48,7 @@ project/
 - **值对象**：构造即合法（`Email::parse`），保证类型携带合法性约束。
 - **实体与聚合**：用业务方法封装状态转换与不变量（`user.record_login_failure()`），状态变更时产出不可变领域事件。
 - **策略与错误**：纯计算规则放 `*Policy`；业务失败用领域错误枚举（`AccountLockedError`），只使用业务词汇。
-- **端口（`ports.*`）**：声明所需外部能力接口（`UserRepository`、`PasswordHasher`、`AuthUnitOfWork`），方法签名只出现 `domain` 类型、`kernel` 与语言基础类型。用例编排仍归 `app`，由 `infra` 实现端口并翻译外部类型。
+- **端口（`ports.*`）**：声明所需外部能力接口（`UserRepository`、`PasswordHasher`、`AuthUnitOfWork`），方法签名只出现 `domain` 类型、`kernel` 与语言基础类型。用例编排仍归 `usecases`，由 `infra` 实现端口并翻译外部类型。
 
 ```python
 # 标准正例：零 IO、零 ORM、不变量自洽、端口纯抽象
@@ -81,7 +81,7 @@ class User:
         return []
 ```
 
-### 2. `app/` —— 用例编排层
+### 2. `usecases/` —— 用例编排层
 - 每个业务动词建一个独立 `UseCase`（`RegisterUser`、`SuspendUser`），接收 `Command/Query`，返回 `Result`。
 - 构造函数只接收 `domain/ports` 接口（含 `Clock`、`UnitOfWork`），步骤固定：**通过端口加载实体 → 调用实体方法执行规则 → 在事务内持久化与记录事件 → 返回结果**。
 
@@ -100,24 +100,24 @@ class User:
 
 ## §3 依赖方向与依赖反转（D1 核心）
 
-> **核心区别**：运行时 `app` 通过多态调用 `infra`，但代码静态 `import` 方向在 `domain ↔ infra` 处反转，具体实现由 `apps/` 在启动时注入。
+> **核心区别**：运行时 `usecases` 通过多态调用 `infra`，但代码静态 `import` 方向在 `domain ↔ infra` 处反转，具体实现由 `apps/` 在启动时注入。
 
 ```text
-运行时调用方向：  api ──▶ app ──▶ (domain 端口接口) ──多态派发──▶ infra ──▶ platform
-代码 import 方向： api ──▶ app ──▶ domain ◀─────────────────────── infra ──▶ platform
-                                     ▲
-                          依赖箭头在这里反转（DIP）
+运行时调用方向：  api ──▶ usecases ──▶ (domain 端口接口) ──多态派发──▶ infra ──▶ platform
+代码 import 方向： api ──▶ usecases ──▶ domain ◀─────────────────────── infra ──▶ platform
+                                          ▲
+                               依赖箭头在这里反转（DIP）
 ```
 
 ### 层间 `import` 允许矩阵（默认配置，同层互访允许）
 
-| 源层 \ 目标层 | `kernel` | `protocol` | `platform` | `domain` | `app` | `infra` | `api` | `facade` |
+| 源层 \ 目标层 | `kernel` | `protocol` | `platform` | `domain` | `usecases` | `infra` | `api` | `facade` |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | **`kernel`** | ✅ | — | — | — | — | — | — | — |
 | **`protocol`** | — | ✅ | — | — | — | — | — | — |
 | **`platform`** | ✅ | — | ✅ | — | — | — | — | — |
 | **`domain`** | ✅ | — | — | ✅ | — | — | — | — |
-| **`app`** | ✅ | — | — | ✅ | ✅ | — | — | — |
+| **`usecases`** | ✅ | — | — | ✅ | ✅ | — | — | — |
 | **`infra`** | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | —* |
 | **`api`** | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | —* |
 | **`facade` / `apps`** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -132,7 +132,7 @@ class User:
 |---|---|---|---|---|
 | **端口接口** | `trait Repo: Send + Sync` | `type Repo interface` | `class Repo(Protocol)` | 纯虚类 / `concept` |
 | **注入方式** | 泛型 `<R: Repo>` 或 `Arc<dyn Repo>` | 构造参数 `NewUC(r domain.Repo)` | `__init__(self, r: Repo)` | 构造注入引用 / `unique_ptr` |
-| **包边界** | 大中型按层拆 crate（`auth-domain`…），小型 `mod` + `pub(crate)` | `internal/<mod>/internal/{domain,app,infra,api}`，编译器直接拦跨模块越权 | 包目录 + `__all__` + `import-linter` | 每层 `add_library(STATIC)` + `target_link_libraries(PRIVATE)` |
+| **包边界** | 大中型按层拆 crate（`auth-domain`…），小型 `mod` + `pub(crate)` | `internal/<mod>/internal/{domain,usecases,infra,api}`，编译器直接拦跨模块越权 | 包目录 + `__all__` + `import-linter` | 每层 `add_library(STATIC)` + `target_link_libraries(PRIVATE)` |
 | **Linter / 复杂度** | `clippy`（`too-many-lines=40`、`too-many-arguments=4`） | `golangci-lint`（`depguard`、`funlen:40`、`nestif:3`） | `ruff`（`C901/PLR`）+ `mypy --strict` | `clang-tidy`（认知复杂度与函数长度） |
 | **错误惯用法** | 业务层 `thiserror`，仅 `apps` 用 `anyhow` | 自定义错误 + `%w` 包装 + `errors.Is/As` | 分层异常基类 | `std::expected<T, E>` |
 
@@ -145,10 +145,10 @@ class User:
 - **`modules/<m>/infra`（业务适配器）**：持有注入的 `platform/db` 句柄；负责本模块专属表（加前缀如 `auth_users`）、SQL、迁移脚本、`Row ↔ Entity` 转换与驱动错误翻译。
 
 ### 跨 Repository 事务：Unit of Work 闭包模式
-`app` 需要原子写入多个 Repository 时，通过 `domain` 声明的 `UnitOfWork` 端口包裹业务闭包，由 `infra` 调用 `platform/db` 管理 `begin / commit / rollback`：
+`usecases` 需要原子写入多个 Repository 时，通过 `domain` 声明的 `UnitOfWork` 端口包裹业务闭包，由 `infra` 调用 `platform/db` 管理 `begin / commit / rollback`：
 
 ```python
-# domain/ports.py —— app 只见纯接口
+# domain/ports.py —— usecases 只见纯接口
 class AuthTxScope(Protocol):
     @property
     def users(self) -> UserRepository: ...
@@ -158,7 +158,7 @@ class AuthTxScope(Protocol):
 class AuthUnitOfWork(Protocol):
     def run(self, fn: Callable[[AuthTxScope], T]) -> T: ...
 
-# app/register_user.py —— 清晰事务边界，零 SQL / 零框架 import
+# usecases/register_user.py —— 清晰事务边界，零 SQL / 零框架 import
 def execute(self, cmd: RegisterCmd) -> UserId:
     email = Email.parse(cmd.email)
     pw_hash = self._hasher.hash(cmd.password)
@@ -190,8 +190,8 @@ class PgAuthUnitOfWork:
 
 每个模块独占自己的数据库表，模块依赖图保持无环（DAG）。跨模块协作仅用两种方式：
 
-1. **同步调用（防腐层 ACL）**：调用方 `A/domain/ports` 用自己的业务词汇定义窄接口（如 `CustomerDirectory.is_active`）→ `A/infra` 写薄适配器 import `B` 的 **`facade`** 并翻译类型 → `apps/` 注入。`A/domain` 与 `A/app` 中不出现 `B`。
-2. **异步领域事件（优先用于写操作解耦）**：`A` 将事件经 `platform/bus` 发布 → `B/api/*Consumer` 订阅并调用 `B/app` 用例。
+1. **同步调用（防腐层 ACL）**：调用方 `A/domain/ports` 用自己的业务词汇定义窄接口（如 `CustomerDirectory.is_active`）→ `A/infra` 写薄适配器 import `B` 的 **`facade`** 并翻译类型 → `apps/` 注入。`A/domain` 与 `A/usecases` 中不出现 `B`。
+2. **异步领域事件（优先用于写操作解耦）**：`A` 将事件经 `platform/bus` 发布 → `B/api/*Consumer` 订阅并调用 `B/usecases` 用例。
 
 > 若两模块出现双向依赖，将至少一条边改为异步领域事件，或把共享业务概念抽出为独立模块 `C`。
 
@@ -201,7 +201,7 @@ class PgAuthUnitOfWork:
 
 ### 后缀词典（文件名 = `<业务名><角色后缀>`）
 - **`domain`**：实体/值对象（无后缀：`User`/`Email`）、`Policy`/`Rule`、`Event`、`Error`、`Repository`/`Store`/`UnitOfWork`、能力接口（`Clock`/`Mailer`）
-- **`app`**：单动词 `UseCase`（`RegisterUser`）、`Command`/`Query`/`Result`
+- **`usecases`**：单动词 `UseCase`（`RegisterUser`）、`Command`/`Query`/`Result`
 - **`infra`**：`<技术>Repository`（`PgUserRepository`/`MemUserRepository`）、`Gateway`/`Client`/`Adapter`、`Row`/`Mapper`
 - **`api`**：`Handler`/`Controller`/`Router`、`Consumer`/`Scheduler`、`Request`/`Response`/`Dto`
 - **模块根**：`Facade`/`Module`
@@ -213,7 +213,7 @@ class PgAuthUnitOfWork:
 
 ### 规模上限与错误翻译
 - **量化上限（S1）**：单文件 ≤ 400 非空行、单函数 ≤ 40 行、参数 ≤ 4（超出改用 `Command`/`Options`）、嵌套 ≤ 3（早返回）、公开方法 ≤ 7、构造依赖 ≤ 5、循环依赖 = 0。
-- **分层错误翻译**：`infra`（捕获驱动错 → 翻译为 `DomainError` 或脱敏 `InfraError`）→ `app`（透传或补用例错）→ `api`（`ErrorMapper` 映射协议状态码，对外隐藏堆栈与 SQL）。
+- **分层错误翻译**：`infra`（捕获驱动错 → 翻译为 `DomainError` 或脱敏 `InfraError`）→ `usecases`（透传或补用例错）→ `api`（`ErrorMapper` 映射协议状态码，对外隐藏堆栈与 SQL）。
 - **`kernel` 三条准入**：无业务语义 + 零外部 IO 依赖 + 已被 ≥ 3 个独立模块复用。`protocol` 为跨进程契约单一真源，生成产物不手改。
 
 ---
@@ -221,7 +221,7 @@ class PgAuthUnitOfWork:
 ## §7 测试契约
 
 - 领域测试覆盖构造约束、状态转换与拒绝分支，全部在内存中运行。
-- 应用测试优先用可复用的内存 Fake。让 Fake 与真实实现共用端口一致性测试，核对错误语义与回滚行为。
+- 用例测试优先用可复用的内存 Fake。让 Fake 与真实实现共用端口一致性测试，核对错误语义与回滚行为。
 - 设施测试使用临时数据库、容器或录制的 fixture，验证查询、写入、类型转换与驱动错误映射。
 - 接口契约测试覆盖序列化、鉴权、状态码与错误响应。端到端测试从真实入口验证装配。
 
