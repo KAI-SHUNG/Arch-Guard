@@ -1,7 +1,7 @@
 # Arch-Guard 项目约定
 
 **每项任务开始前先从头到尾阅读 `.arch/ARCHITECTURE.md`。修 Bug、单文件微调和只读评审也要完整阅读。**
-项目规则见 `.arch/architecture.toml`，终检命令见 `.arch/gate.json`。下文只规定执行流程，架构边界与例外处理见完整规范。
+先核对 `.arch/config.toml` 的项目覆盖项，未指定的规则继承 `.arch/defaults.toml` 和语言布局。终检追加命令见 `[gate].commands`。下文只规定执行流程，架构边界与例外处理见完整规范。
 
 ## 执行流程（W0–W6）
 
@@ -16,5 +16,5 @@
 6. **W5 入口**　实现入站映射、公开面和装配，按需连接前端。通过契约与端到端测试。
 7. **W6 终检**　运行全量架构检查、项目 linter 和完整测试，复核 Git 改动。报告执行结果、未通过或未验证的项目。
 
-增量检查用 `python .arch/arch_check.py --changed HEAD`，全量用 `python .arch/arch_check.py`。默认 Stop 只配置了架构检查，其他验证须自行执行或由项目配置。
+增量检查用 `python .arch/arch_check.py --changed HEAD`，全量用 `python .arch/arch_check.py`。Stop 先跑架构检查，再跑项目配置的命令。未配置的验证须自行执行。
 规则与需求冲突时依照完整规范 §8 的 X6 请维护者裁决。

@@ -3,7 +3,7 @@
 
 规则编号与 .arch/ARCHITECTURE.md 一致：
   D1 分层依赖    D2 跨模块访问    D3 层内禁用库    D4 模块循环依赖
-  N1 禁用命名    S1 文件过长      Q1 检查抑制注释
+  N1 禁用命名    S1 规模上限      Q1 检查抑制注释
 
 用法：
   python .arch/arch_check.py                     # 全量检查
@@ -27,6 +27,9 @@ try:
 except ModuleNotFoundError:
     sys.exit("arch_check 需要 Python 3.11+（tomllib）")
 
+from arch_config import RULES, compile_globs, load, matches_any
+from metrics import exceeded
+
 LANG_BY_EXT = {
     ".py": "py", ".go": "go", ".rs": "rs",
     ".c": "cpp", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".h": "cpp", ".hh": "cpp", ".hpp": "cpp",
@@ -40,7 +43,7 @@ HINTS = {
     "D3": "该层禁止直接使用 IO/框架库。把这段代码移到 infra，并通过 domain/ports 端口访问（SPEC §2、§4）。",
     "D4": "模块间存在循环依赖。改用领域事件解耦，或把共同部分抽成新模块（SPEC §5）。",
     "N1": "禁止模糊命名。按 SPEC §6 后缀词典重命名，并按动词拆分职责。",
-    "S1": "文件过长，说明承担了多个职责，按职责拆分（SPEC §6）。",
+    "S1": "核对规模指标，按职责拆分文件、类型或函数（SPEC §6）。",
     "Q1": "禁止新增检查抑制注释。修复根因；确需例外，请求人类批准（SPEC §8 X2）。",
 }
 
@@ -55,43 +58,6 @@ class Finding:
 
     def __str__(self) -> str:
         return f"{self.path}:{self.line}: {self.level}[{self.rule}] {self.msg}\n    修复：{HINTS[self.rule]}"
-
-
-# ---------------------------------------------------------------- glob → regex
-def _glob(pat: str) -> str:
-    out, i = [], 0
-    while i < len(pat):
-        if pat.startswith("{module}", i):
-            out.append(r"(?P<module>[^/]+)")
-            i += 8
-        elif pat[i] == "{":
-            j = pat.index("}", i)
-            out.append("(?:" + "|".join(_glob(a) for a in pat[i + 1:j].split(",")) + ")")
-            i = j + 1
-        elif pat.startswith("/**", i):
-            out.append(r"(?:/.*)?")
-            i += 3
-        elif pat.startswith("**/", i):
-            out.append(r"(?:.*/)?")
-            i += 3
-        elif pat.startswith("**", i):
-            out.append(r".*")
-            i += 2
-        elif pat[i] == "*":
-            out.append(r"[^/]*")
-            i += 1
-        else:
-            out.append(re.escape(pat[i]))
-            i += 1
-    return "".join(out)
-
-
-def compile_globs(patterns: list[str]) -> list[re.Pattern]:
-    return [re.compile("^" + _glob(p) + "$") for p in patterns]
-
-
-def matches_any(regs: list[re.Pattern], rel: str) -> bool:
-    return any(r.match(rel) for r in regs)
 
 
 # ---------------------------------------------------------------- import extraction
@@ -312,10 +278,6 @@ class Resolver:
 
 
 # ---------------------------------------------------------------- checker
-class ConfigError(Exception):
-    pass
-
-
 class Checker:
     def __init__(self, root: Path, cfg: dict):
         self.root = root
@@ -324,12 +286,8 @@ class Checker:
         self.exclude_files = compile_globs(scan.get("exclude_files", []))
         self.test_res = compile_globs(scan.get("test_globs", []))
         self.layers = [(l["name"], compile_globs(l["paths"])) for l in cfg.get("layers", [])]
-        names = {n for n, _ in self.layers}
-        self.allow: dict[str, list[str]] = cfg.get("allow", {})
-        for src, tgts in self.allow.items():
-            unknown = [t for t in [src, *tgts] if t != "*" and t not in names]
-            if unknown:
-                raise ConfigError(f"[allow] 引用了未定义的层：{unknown}")
+        self.allow = cfg["allow"]
+        self.levels = {code: cfg["rules"][key] for code, key in RULES.items()}
         cm = cfg.get("cross_module", {})
         self.cm_sources = set(cm.get("sources", []))
         self.cm_targets = set(cm.get("targets", []))
@@ -340,13 +298,15 @@ class Checker:
         }
         nm = cfg.get("naming", {})
         self.naming_scope = compile_globs(nm.get("scope", []))
-        self.banned_stem = re.compile(nm["banned_file_stem"]) if nm.get("banned_file_stem") else None
-        self.banned_type = re.compile(nm["banned_type"]) if nm.get("banned_type") else None
+        words = "|".join(re.escape(word) for word in nm["banned"])
+        stem = rf"(?:(?:^|[_.-])(?i:{words})|(?:{words}))s?$" if words else ""
+        types = rf"\b(?:class|struct|type|interface|trait|enum)\s+\w*(?:{words})s?\b" if words else ""
+        self.banned_stem = re.compile(nm.get("banned_file_stem", stem) or r"(?!)")
+        self.banned_type = re.compile(nm.get("banned_type", types) or r"(?!)")
         sz = cfg.get("size", {})
-        self.max_lines = sz.get("max_file_lines", 0)
+        self.max_lines = cfg["limits"]["file_lines"]
         self.size_scope = compile_globs(sz.get("scope", ["**"]))
         sp = cfg.get("suppressions", {})
-        self.sup_level = sp.get("level", "off")
         self.sup_re = re.compile(sp["pattern"]) if sp.get("pattern") else None
         self.sup_allow = compile_globs(sp.get("allow_files", []))
         self.cfg = cfg
@@ -380,9 +340,11 @@ class Checker:
                 continue
             text = f.read_text(encoding="utf-8", errors="ignore")
             findings += self.check_file(f, rel, lang, text, resolver, edges, explain is not None)
-        if changed is None and explain is None:
+        if changed is None and explain is None and self.levels["D4"] != "off":
             findings += self.check_cycles(edges)
-        return findings
+        for finding in findings:
+            finding.level = self.levels[finding.rule]
+        return [finding for finding in findings if finding.level != "off"]
 
     def check_file(self, f, rel, lang, text, resolver, edges, explain) -> list[Finding]:
         out: list[Finding] = []
@@ -390,6 +352,8 @@ class Checker:
         lines = text.splitlines()
         if not is_test:
             out += self.check_text_rules(f, rel, lines)
+            if self.levels["S1"] != "off" and matches_any(self.size_scope, rel):
+                out.extend(Finding("S1", rel, n, msg) for n, msg in exceeded(text, lang, self.cfg["limits"]))
         src = self.classify(rel)
         if explain:
             print(f"{rel}: 层={src[0] if src else '未归类'} 模块={src[1] if src else '-'} 测试文件={is_test}")
@@ -433,10 +397,10 @@ class Checker:
                 for i, line in enumerate(lines, 1):
                     if m := self.banned_type.search(line):
                         out.append(Finding("N1", rel, i, f"类型名 `{m.group(0)}` 使用了禁用词"))
-        if self.sup_re and self.sup_level != "off" and not matches_any(self.sup_allow, rel):
+        if self.sup_re and self.levels["Q1"] != "off" and not matches_any(self.sup_allow, rel):
             for i, line in enumerate(lines, 1):
                 if self.sup_re.search(line):
-                    out.append(Finding("Q1", rel, i, f"抑制注释：`{line.strip()[:60]}`", self.sup_level))
+                    out.append(Finding("Q1", rel, i, f"抑制注释：`{line.strip()[:60]}`"))
         return out
 
     @staticmethod
@@ -492,16 +456,15 @@ def git_changed(root: Path, base: str) -> set[str] | None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="架构守卫（规则见 .arch/ARCHITECTURE.md）")
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
-    ap.add_argument("--config")
+    ap.add_argument("--config", type=Path, help="指定替代 config.toml 的项目覆盖文件")
     ap.add_argument("--changed", metavar="BASE", help="只检查相对 BASE 改动/新增的文件")
     ap.add_argument("--explain", metavar="FILE", help="打印某文件的层归属与依赖解析")
     a = ap.parse_args(argv)
     root = Path(a.root).resolve()
-    cfg_path = Path(a.config) if a.config else root / ".arch" / "architecture.toml"
     try:
-        checker = Checker(root, tomllib.loads(cfg_path.read_text(encoding="utf-8")))
-    except (OSError, tomllib.TOMLDecodeError, ConfigError, KeyError, re.error) as e:
-        print(f"arch_check: 配置错误 {cfg_path}: {e}", file=sys.stderr)
+        checker = Checker(root, load(root / ".arch", a.config))
+    except (ValueError, re.error) as e:
+        print(f"arch_check: 配置错误 {e}", file=sys.stderr)
         return 2
     changed = None
     if a.changed:

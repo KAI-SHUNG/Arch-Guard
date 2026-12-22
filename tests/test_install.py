@@ -11,7 +11,7 @@ from pathlib import Path
 INSTALL = Path(__file__).resolve().parents[1] / "install.py"
 
 
-class Installation(unittest.TestCase):
+class ProjectCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -42,13 +42,40 @@ class Installation(unittest.TestCase):
                         "-c", "core.hooksPath=unused-hooks", "-c", "commit.gpgsign=false", *args],
                        cwd=self.root, capture_output=True, check=True)
 
+    def hook(self, host, event, payload):
+        config = {"claude": ".claude/settings.json", "codex": ".codex/hooks.json",
+                  "antigravity": ".agents/hooks.json"}[host]
+        data = json.loads(self.read(config))
+        if host == "antigravity":
+            group = next(g[event][0] for g in data.values() if event in g)
+            payload = dict(payload, hookEventName=event, conversationId="conv1")
+        else:
+            group = data["hooks"][event][0]
+            payload = dict(payload, hook_event_name=event, session_id="sess1")
+        if "matcher" in group:
+            tool = payload.get("tool_name") or payload["toolCall"]["name"]
+            self.assertRegex(tool, group["matcher"])
+        handler = group["hooks"][0] if "hooks" in group else group
+        cwd = self.root / (".agents" if host == "antigravity" else "src/nested")
+        cwd.mkdir(parents=True, exist_ok=True)
+        args = shlex.split(handler["command"])
+        self.assertIn(args[0], ("python", "python3"))
+        r = subprocess.run([sys.executable, *args[1:]], input=json.dumps(dict(payload, cwd=str(self.root))),
+                           capture_output=True, encoding="utf-8", cwd=cwd,
+                           env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.root)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+
+class Installation(ProjectCase):
     def test_clean_install_and_relocated_checker(self):
         self.cli()
         for rel in ("AGENTS.md", ".arch/ARCHITECTURE.md", ".arch/manifest.json",
+                    ".arch/config.toml", ".arch/defaults.toml",
                     ".agents/skills/implement-feature/SKILL.md", ".claude/skills/implement-feature/SKILL.md"):
             self.assertTrue((self.root / rel).is_file(), rel)
         self.assertEqual(self.read("CLAUDE.md").strip(), "@AGENTS.md")
-        for rel in (".git", "tools", "docs", "architecture.toml"):
+        for rel in (".git", "tools", "docs", ".arch/architecture.toml", ".arch/gate.json"):
             self.assertFalse((self.root / rel).exists(), rel)
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -105,8 +132,7 @@ class Installation(unittest.TestCase):
         custom = {"matcher": "Edit", "hooks": [{"type": "command", "command": "my-check"}]}
         self.write(".claude/settings.json", json.dumps({"theme": "dark", "hooks": {"PreToolUse": [custom]}}))
         self.cli()
-        self.write(".arch/gate.json", '{"max_retries":1}')
-        self.write(".arch/architecture.toml", "# My rules\n")
+        self.write(".arch/config.toml", "# My settings\n[gate]\nmax_retries = 1\n")
         initial = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         self.cli()
         self.cli("upgrade")
@@ -153,9 +179,9 @@ class Installation(unittest.TestCase):
     def test_add_client_keeps_existing_agent_and_custom_gate_runs(self):
         self.cli("init", "--agent", "codex")
         self.cli("init", "--agent", "claude")
-        self.write(".arch/gate.json", json.dumps({"commands": [
-            ["python", "-c", "import sys; print('test failure'); sys.exit(1)"]
-        ]}))
+        self.write(".arch/config.toml", """[gate]
+commands = [["python", "-c", "import sys; print('test failure'); sys.exit(1)"]]
+""")
         for host in ("codex", "claude"):
             self.assertIn("test failure", self.hook(host, "Stop", {})["reason"])
 
@@ -169,35 +195,11 @@ class Installation(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("用户.py", result.stdout)
 
-    def hook(self, host, event, payload):
-        config = {"claude": ".claude/settings.json", "codex": ".codex/hooks.json",
-                  "antigravity": ".agents/hooks.json"}[host]
-        data = json.loads(self.read(config))
-        if host == "antigravity":
-            group = next(g[event][0] for g in data.values() if event in g)
-            payload = dict(payload, hookEventName=event, conversationId="conv1")
-        else:
-            group = data["hooks"][event][0]
-            payload = dict(payload, hook_event_name=event, session_id="sess1")
-        if "matcher" in group:
-            tool = payload.get("tool_name") or payload["toolCall"]["name"]
-            self.assertRegex(tool, group["matcher"])
-        handler = group["hooks"][0] if "hooks" in group else group
-        cwd = self.root / (".agents" if host == "antigravity" else "src/nested")
-        cwd.mkdir(parents=True, exist_ok=True)
-        args = shlex.split(handler["command"])
-        self.assertIn(args[0], ("python", "python3"))
-        r = subprocess.run([sys.executable, *args[1:]], input=json.dumps(dict(payload, cwd=str(self.root))),
-                           capture_output=True, encoding="utf-8", cwd=cwd,
-                           env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.root)})
-        self.assertEqual(r.returncode, 0, r.stderr)
-        return json.loads(r.stdout)
-
     def test_three_edit_protocols(self):
         self.cli()
         ag = {"toolCall": {"name": "edit_file", "args": {"Path": "AGENTS.md"}}}
         self.assertEqual(self.hook("antigravity", "PreToolUse", ag)["decision"], "force_ask")
-        cc = {"tool_name": "Write", "tool_input": {"file_path": ".arch/architecture.toml"}}
+        cc = {"tool_name": "Write", "tool_input": {"file_path": ".arch/config.toml"}}
         result = self.hook("claude", "PreToolUse", cc)["hookSpecificOutput"]
         self.assertEqual(result["permissionDecision"], "ask")
         patch = "*** Begin Patch\n*** Update File: a.py\n*** Move to: .codex/hooks.json\n*** End Patch"
@@ -221,7 +223,7 @@ class Installation(unittest.TestCase):
         self.git("init")
         self.cli()
         self.write("modules/auth/domain/u.py", "import sqlite3")
-        self.write(".arch/gate.json", '{"max_retries":1}')
+        self.write(".arch/config.toml", "# My settings\n[gate]\nmax_retries = 1\n")
         self.git("add", ".")
         self.git("commit", "-qm", "baseline")
         for host in ("antigravity", "claude", "codex"):
@@ -243,8 +245,8 @@ class Installation(unittest.TestCase):
         self.assertEqual(self.hook("codex", "Stop", {}), {})
         self.write("tests/test_user.py", "pass")
         self.assertIn("test_user.py", self.hook("codex", "Stop", {})["reason"])
-        self.write(".arch/gate.json", "{broken")
-        self.assertIn("gate.json", self.hook("claude", "Stop", {})["reason"])
+        self.write(".arch/config.toml", "{broken")
+        self.assertIn("config.toml", self.hook("claude", "Stop", {})["reason"])
         event = {"tool_name": "Edit", "tool_input": {"file_path": "AGENTS.md"}}
         decision = self.hook("claude", "PreToolUse", event)
         self.assertEqual(decision["hookSpecificOutput"]["permissionDecision"], "ask")

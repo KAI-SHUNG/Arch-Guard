@@ -1,8 +1,0 @@
-{
-  "commands": [
-    ["python", ".arch/arch_check.py"]
-  ],
-  "max_retries": 3,
-  "allow_protected_changes": false,
-  "protect_committed_tests": true
-}

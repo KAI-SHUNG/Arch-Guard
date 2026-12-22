@@ -11,6 +11,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / ".arch"))
+from arch_config import compile_globs, load, matches_any
+
 CHECK = ["python", ".arch/arch_check.py"]
 TEST = re.compile(r"(^|/)tests?/|_test\.go$|(^|/)test_[^/]*\.py$|_test\.py$|\.(test|spec)\.[jt]sx?$|(^|/)tests\.rs$")
 PROTECTED = re.compile(
@@ -22,22 +25,8 @@ PROTECTED = re.compile(
 
 
 def config():
-    path = ROOT / ".arch/gate.json"
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(data, dict):
-        raise ValueError("gate.json 必须是对象")
-    cfg = dict(commands=[CHECK], max_retries=3, allow_protected_changes=False, protect_committed_tests=True)
-    cfg.update(data)
-    commands = cfg["commands"]
-    if not isinstance(commands, list) or not commands or not all(
-        isinstance(cmd, list) and cmd and all(isinstance(a, str) and a for a in cmd) for cmd in commands
-    ):
-        raise ValueError("gate.json 的 commands 需要非空的命令参数数组")
-    if type(cfg["max_retries"]) is not int or cfg["max_retries"] < 1:
-        raise ValueError("gate.json 的 max_retries 应为正整数")
-    if any(type(cfg[k]) is not bool for k in ("allow_protected_changes", "protect_committed_tests")):
-        raise ValueError("gate.json 的保护开关必须是布尔值")
-    return cfg
+    policy = load(ROOT / ".arch")
+    return {**policy["gate"], **policy["protection"]}
 
 
 def git(*args):
@@ -49,9 +38,9 @@ def git(*args):
 
 
 def protected(rel, cfg):
-    if PROTECTED.search(rel):
+    if PROTECTED.search(rel) or matches_any(compile_globs(cfg["additional_paths"]), rel):
         return not cfg["allow_protected_changes"]
-    return bool(cfg["protect_committed_tests"] and TEST.search(rel)
+    return bool(cfg["committed_tests"] and TEST.search(rel)
                 and git("cat-file", "-e", "HEAD:./" + rel) is not None)
 
 
@@ -60,7 +49,7 @@ def protect(paths, cwd):
         cfg = config()
     except (OSError, ValueError):
         # Keep default path protection. Stop reports the configuration error.
-        cfg = {"allow_protected_changes": False, "protect_committed_tests": True}
+        cfg = {"allow_protected_changes": False, "committed_tests": True, "additional_paths": []}
     for path in paths:
         try:
             rel = (Path(cwd or ROOT) / path).resolve().relative_to(ROOT).as_posix()
@@ -112,8 +101,8 @@ def gate(cfg):
         blocked = [p for p in touched if protected(p, cfg)]
         if blocked:
             problems.append("相对 HEAD 有受保护的改动，请核对来源并交由维护者审核：" + ", ".join(blocked))
-    end = time.monotonic() + 540
-    for command in cfg["commands"]:
+    end = time.monotonic() + cfg["timeout"]
+    for command in [CHECK, *cfg["commands"]]:
         remaining = end - time.monotonic()
         if remaining <= 0:
             problems.append("门禁总时限已到，部分命令未执行")
@@ -130,7 +119,7 @@ def stop(host, session, continuing):
     try:
         cfg = config()
     except (OSError, ValueError) as exc:
-        problem, limit = f".arch/gate.json 加载失败：{exc}", 1
+        problem, limit = f"无法读取项目配置：{exc}", 1
     else:
         problem, limit = gate(cfg), cfg["max_retries"]
     if not problem or count >= limit:

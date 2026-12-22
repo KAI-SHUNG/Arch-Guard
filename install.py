@@ -5,7 +5,14 @@ import json
 import sys
 from pathlib import Path
 
+if sys.version_info < (3, 11):
+    sys.exit("Arch-Guard 需要 Python 3.11+")
+import tomllib
+
 SOURCE = Path(__file__).resolve().parent / "src"
+sys.path.insert(0, str(SOURCE / ".arch"))
+import arch_config
+
 AGENTS = ("antigravity", "codex", "claude")
 MANIFEST = ".arch/manifest.json"
 BEGIN, END = "<!-- arch-guard:start -->", "<!-- arch-guard:end -->"
@@ -14,6 +21,68 @@ SKILL = "skills/implement-feature/SKILL.md"
 
 def encode_json(data):
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
+# Installation tips only. Runtime policy is resolved from the two TOML files.
+TIPS = {
+    "rust": ("识别 crates/<模块>/src 和 crates/<模块>-<层>/src", ["cargo", "test"]),
+    "python": ("识别 src/<包>/<模块>/<层>", ["python", "-m", "unittest", "discover"]),
+    "go": ("识别 internal/<模块>，入口位于 cmd/", ["go", "test", "./..."]),
+    "cpp": ("识别 src/<模块>/<层>", ["ctest", "--test-dir", "build"]),
+    "web": ("识别独立前端 src/ 下的 pages、features 和 shared", ["npm", "test"]),
+}
+TIPS["typescript"] = TIPS["javascript"] = TIPS["web"]
+
+
+def starter(language):
+    template = (SOURCE / ".arch/config.toml").read_text(encoding="utf-8")
+    if language == "generic":
+        return template
+    tip, command = TIPS[language]
+    return template.replace('language = "generic"  # 通用布局，仍扫描所有支持的语言',
+                            f'language = "{language}"  # {tip}').replace(
+                                '["python", "-m", "unittest", "discover"]', json.dumps(command))
+
+
+def legacy_changes(old, gate, defaults):
+    """Carry over differences from the old full template, not a frozen snapshot."""
+    if "max_file_lines" in old.get("size", {}):
+        old["limits"] = {"file_lines": old["size"].pop("max_file_lines")}
+    if "level" in old.get("suppressions", {}):
+        old["rules"] = {"suppressions": old["suppressions"].pop("level")}
+    for key, new_key in (("allow_protected_changes", "allow_protected_changes"),
+                         ("protect_committed_tests", "committed_tests")):
+        if key in gate:
+            old.setdefault("protection", {})[new_key] = gate.pop(key)
+    if "commands" in gate:
+        gate["commands"] = [c for c in gate["commands"] if c != ["python", ".arch/arch_check.py"]]
+    old["gate"] = gate
+    baseline = tomllib.loads(defaults)
+    baseline["naming"].update(
+        banned_file_stem=r"(?i)(^|[_\-.])(managers?|helpers?|utils?|misc|common|base|stuff)$|[a-z](manager|helpers?|utils?)$",
+        banned_type=r"\b(?:class|struct|type|interface|trait|enum)\s+\w*(?:Manager|Helpers?|Utils?)\b")
+    layers = [layer for layer in old.pop("layers", []) if layer not in baseline["layers"]]
+    changes = {section: {k: v for k, v in values.items() if baseline.get(section, {}).get(k) != v}
+               for section, values in old.items()}
+    return changes, layers
+
+
+def render_changes(changes, layers):
+    # Legacy values consist only of strings, booleans, integers, lists and tables.
+    def literal(value):
+        if isinstance(value, dict):
+            return "{ " + ", ".join(f"{json.dumps(k, ensure_ascii=False)} = {literal(v)}"
+                                    for k, v in value.items()) + " }"
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+    lines = []
+    for section, fields in changes.items():
+        if fields:
+            lines.append(f"\n[{section}]")
+            lines.extend(f"{literal(k)} = {literal(v)}" for k, v in fields.items())
+    for layer in layers:
+        lines.extend(["\n[[layers]]", f'name = {literal(layer["name"])}', f'paths = {literal(layer["paths"])}'])
+    return "\n".join(lines) + "\n" if lines else ""
 
 
 def agent_instructions(existing):
@@ -124,17 +193,36 @@ class Installer:
         if encode_json(data) != before:
             self.plan(config, encode_json(data))
 
-    def prepare(self, requested):
+    def project_config(self, language):
+        defaults = (SOURCE / ".arch/defaults.toml").read_text(encoding="utf-8")
+        rel = ".arch/config.toml"
+        if self.path(rel).exists():
+            content = self.read(rel)
+        else:
+            content = starter(language or "generic")
+            old_rel = ".arch/architecture.toml"
+            old = tomllib.loads(self.read(old_rel).lstrip("\ufeff"))
+            gate = self.settings(".arch/gate.json")
+            if old or gate:
+                content += render_changes(*legacy_changes(old, gate, defaults))
+                print("已读取旧设置。旧文件保留作备份，安装后只读取 config.toml 与 defaults.toml。")
+            self.plan(rel, content)
+        try:
+            policy = arch_config.resolve(defaults, content)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"{rel} 配置错误：{exc}") from exc
+        if language and policy["project"]["language"] != language:
+            raise ValueError(f"{rel} 已存在。切换语言请直接修改 [project] 的 language。")
+
+    def prepare(self, requested, language):
         enabled = set(self.previous.get("agents", []))
         enabled.update(requested or (() if enabled else AGENTS))
         if not enabled.issubset(AGENTS):
             raise ValueError("manifest 包含未知客户端")
         self.plan("AGENTS.md", agent_instructions(self.read("AGENTS.md")))
-        for name in ("architecture.toml", "gate.json"):
-            rel = f".arch/{name}"
-            if not self.path(rel).exists():
-                self.plan(rel, (SOURCE / rel).read_text(encoding="utf-8"))
-        for name in ("arch_check.py", "ARCHITECTURE.md", ".gitignore", "hooks/core.py"):
+        self.project_config(language)
+        for name in ("defaults.toml", "arch_config.py", "arch_check.py", "metrics.py",
+                     "ARCHITECTURE.md", ".gitignore", "hooks/core.py"):
             self.manage(".arch/" + name)
         if enabled & {"codex", "antigravity"}:
             self.manage(".agents/" + SKILL, SKILL)
@@ -143,7 +231,7 @@ class Installer:
         for agent in sorted(enabled):
             self.add_agent(agent)
         self.plan(MANIFEST, encode_json({
-            "format": 1, "version": "0.1.0", "agents": sorted(enabled),
+            "format": 1, "version": "0.2.0", "agents": sorted(enabled),
             "managed": self.managed,
             "commands": {a: hook_command(a) for a in sorted(enabled)},
         }))
@@ -161,14 +249,13 @@ def main():
     parser.add_argument("action", choices=["init", "upgrade"])
     parser.add_argument("target", nargs="?", type=Path, default=Path.cwd())
     parser.add_argument("--agent", action="append", choices=AGENTS, help="repeat to select multiple clients")
+    parser.add_argument("--language", choices=["generic", *TIPS], help="初始目录布局，默认 generic")
     args = parser.parse_args()
-    if sys.version_info < (3, 11):
-        parser.error("Arch-Guard 需要 Python 3.11+")
     try:
         install = Installer(args.target)
         if args.action == "upgrade" and not install.previous:
             parser.error("目标还没有安装 Arch-Guard，请先执行 init")
-        install.prepare(args.agent)
+        install.prepare(args.agent, args.language)
         install.apply()
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         parser.error(str(exc))

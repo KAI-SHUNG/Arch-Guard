@@ -1,10 +1,61 @@
-# 架构守卫配置 —— 受保护文件：Agent 不得修改，变更需人类评审（CODEOWNERS）。
-# 规则说明见 .arch/ARCHITECTURE.md；检查器见 .arch/arch_check.py。
+# 随版本更新。请把项目差异写入同目录 config.toml。
 #
 # 路径模式语法：  **  任意多级目录    *  单级内任意字符
 #                {a,b} 任选其一     {module} 捕获模块名（用于判断“是否跨模块”）
 
+[project]
+language = "generic"
+modules = ""
+apps = ""
+web = ""
+
+# 预设扩展通用布局。config.toml 的 [project] 可覆盖目录。
+[profiles.generic]
+[profiles.rust]
+modules = "crates"
+[profiles.go]
+modules = "internal"
+apps = "cmd"
+[profiles.python]
+modules = "src/*"
+[profiles.cpp]
+modules = "src"
+[profiles.typescript]
+web = "."
+[profiles.javascript]
+web = "."
+[profiles.web]
+web = "."
+
+[rules]
+dependencies = "error"       # D1
+cross_module = "error"       # D2
+forbidden_imports = "error"  # D3
+cycles = "error"             # D4
+naming = "error"             # N1
+size = "error"               # S1
+suppressions = "error"       # Q1
+
+[limits]
+file_lines = 400
+# 函数和类型指标默认关闭，非 Python 语言使用启发式估算。
+function_lines = 0
+parameters = 0
+nesting = 0
+public_methods = 0
+
+[gate]
+commands = []   # 追加到架构检查之后
+max_retries = 3
+timeout = 540   # 秒，宿主 Stop 超时为 600 秒
+
+[protection]
+allow_protected_changes = false
+committed_tests = true
+additional_paths = []
+
 [scan]
+exclude = []    # 项目额外排除路径，保留下面的通用排除项
 exclude_dirs = [".git", ".arch", "target", "build", "dist", "out", "node_modules",
                 ".venv", "venv", "__pycache__", "vendor", "third_party", "gen", "generated"]
 exclude_files = []
@@ -116,17 +167,14 @@ async_runtime = ["tokio", "async_std", "asyncio", "trio"]
 # ---------------------------------------------------------------- N1：禁用命名
 [naming]
 scope = ["**/modules/**", "**/internal/**", "**/platform/**", "**/kernel/**", "web/src/**"]
-banned_file_stem = '(?i)(^|[_\-.])(managers?|helpers?|utils?|misc|common|base|stuff)$|[a-z](manager|helpers?|utils?)$'
-banned_type = '\b(?:class|struct|type|interface|trait|enum)\s+\w*(?:Manager|Helpers?|Utils?)\b'
+banned = ["Manager", "Helper", "Util", "Common", "Base", "Misc", "Stuff"]
 
-# ---------------------------------------------------------------- S1：文件长度（函数级限制交给各语言 linter，见 SPEC §9）
+# ---------------------------------------------------------------- S1：规模检查范围
 [size]
-max_file_lines = 400
 scope = ["**"]
 
-# ---------------------------------------------------------------- Q1：检查抑制注释（存量项目可先设为 "warn"）
+# ---------------------------------------------------------------- Q1：检查抑制注释（级别见 rules.suppressions）
 [suppressions]
-level = "error"
 pattern = '#!?\[allow\(|//\s*nolint|NOLINT|#\s*noqa|#\s*type:\s*ignore|#\s*pylint:\s*disable|eslint-disable|@ts-ignore|@ts-nocheck|@ts-expect-error|#\s*pragma:\s*no\s*cover'
 allow_files = []
 
