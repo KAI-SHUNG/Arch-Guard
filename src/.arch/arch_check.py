@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """arch_check — 语言无关的架构守卫（Python / Go / Rust / C/C++ / TS·JS）。
 
-规则编号与 .arch/ARCHITECTURE.md 一致：
-  D1 分层依赖    D2 跨模块访问    D3 层内禁用库    D4 模块循环依赖
-  N1 禁用命名    S1 规模上限      Q1 检查抑制注释
+规则名称见 .arch/ARCHITECTURE.md。诊断首行保留旧编号，方便已有脚本解析。
 
 用法：
   python .arch/arch_check.py                     # 全量检查
-  python .arch/arch_check.py --changed HEAD      # 只检查相对 HEAD 改动/新增的文件（跳过 D4）
+  python .arch/arch_check.py --changed HEAD      # 只检查相对 HEAD 改动/新增的源码（跳过模块环）
+  python .arch/arch_check.py --tasks             # 按依赖拓扑序查看任务
   python .arch/arch_check.py --explain path/x.rs # 打印文件所属层及其依赖的解析结果
 退出码：0 通过 / 1 存在 error / 2 配置或环境错误
 """
@@ -29,6 +28,7 @@ except ModuleNotFoundError:
 
 from arch_config import RULES, compile_globs, load, matches_any
 from metrics import exceeded
+from task_plan import task_rows
 
 LANG_BY_EXT = {
     ".py": "py", ".go": "go", ".rs": "rs",
@@ -38,13 +38,13 @@ LANG_BY_EXT = {
 }
 
 HINTS = {
-    "D1": "内层不能依赖外层。需要外层能力时：在 domain/ports 定义接口 → infra 实现 → facade/apps 注入（SPEC §3）。",
-    "D2": "跨模块只能由 infra 或 api 引用对方 facade。domain 或 usecases 需要外部能力时，在本模块 domain/ports 定义端口，由 infra 适配器调用对方 facade（SPEC §5）。前端 feature 之间禁止互相 import，共享部分下沉到 shared（SPEC §9）。",
-    "D3": "该层禁止直接使用 IO/框架库。把这段代码移到 infra，并通过 domain/ports 端口访问（SPEC §2、§4）。",
-    "D4": "模块间存在循环依赖。改用领域事件解耦，或把共同部分抽成新模块（SPEC §5）。",
-    "N1": "禁止模糊命名。按 SPEC §6 后缀词典重命名，并按动词拆分职责。",
-    "S1": "核对规模指标，按职责拆分文件、类型或函数（SPEC §6）。",
-    "Q1": "禁止新增检查抑制注释。修复根因；确需例外，请求人类批准（SPEC §8 X2）。",
+    "D1": "Depend.Layer · 在 domain/ports 定义接口，由 infra 实现、facade/apps 注入（§3）。",
+    "D2": "Depend.CrossModule · 仅 infra 或 api 可引用其他模块的 facade。由 infra 适配器实现本模块的端口（§5）。前端功能由页面组合，公共能力放 shared（§9）。",
+    "D3": "Depend.ForbiddenImport · 把 IO 或框架调用移到适配器，通过 domain/ports 访问外部能力（§2、§4）。",
+    "D4": "Depend.Cycle · 用领域事件解耦，或把共同部分抽成新模块（§5）。",
+    "N1": "Naming · 按 §6 后缀词典重命名，按动词拆分职责。",
+    "S1": "Size · 核对规模指标，按职责拆分文件、类型或函数（§6）。",
+    "Q1": "Suppression · 修复导致检查失败的根因，确需例外时由维护者裁决（§8）。",
 }
 
 
@@ -57,7 +57,7 @@ class Finding:
     level: str = "error"
 
     def __str__(self) -> str:
-        return f"{self.path}:{self.line}: {self.level}[{self.rule}] {self.msg}\n    修复：{HINTS[self.rule]}"
+        return f"{self.path}:{self.line}: {self.level}[{self.rule}] {self.msg}\n    {HINTS[self.rule]}"
 
 
 # ---------------------------------------------------------------- import extraction
@@ -453,14 +453,35 @@ def git_changed(root: Path, base: str) -> set[str] | None:
     return {os.fsdecode(x) for x in (diff + new).split(b"\0") if x}
 
 
+def check_tasks(path: Path, *, show: bool, require_green: bool) -> str:
+    if not show and not path.exists():
+        return ""
+    try:
+        rows = task_rows(path, require_green=require_green)
+    except (ValueError, OSError) as exc:
+        return f"{path.name}: error[TaskPlan] {exc}"
+    if show:
+        print("\n".join(rows))
+    return ""
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="架构守卫（规则见 .arch/ARCHITECTURE.md）")
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     ap.add_argument("--config", type=Path, help="指定替代 config.toml 的项目覆盖文件")
     ap.add_argument("--changed", metavar="BASE", help="只检查相对 BASE 改动/新增的文件")
     ap.add_argument("--explain", metavar="FILE", help="打印某文件的层归属与依赖解析")
+    ap.add_argument("--tasks", action="store_true", help="只校验 arch-tasks.toml 并按依赖顺序显示任务")
     a = ap.parse_args(argv)
     root = Path(a.root).resolve()
+    if a.tasks and (a.changed or a.explain):
+        ap.error("--tasks 不能与 --changed 或 --explain 合用")
+    plan = root / "arch-tasks.toml"
+    if a.tasks:
+        problem = check_tasks(plan, show=True, require_green=False)
+        if problem:
+            print(problem)
+        return int(bool(problem))
     try:
         checker = Checker(root, load(root / ".arch", a.config))
     except (ValueError, re.error) as e:
@@ -478,9 +499,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     for x in sorted(findings, key=lambda x: (x.path, x.line, x.rule)):
         print(x)
-    errors = sum(x.level == "error" for x in findings)
-    warns = len(findings) - errors
-    print(f"\narch_check: {errors} 个错误，{warns} 个警告" if findings else "arch_check: 通过 ✓")
+    plan_error = check_tasks(plan, show=False, require_green=not a.changed)
+    if plan_error:
+        print(plan_error)
+    errors = sum(x.level == "error" for x in findings) + bool(plan_error)
+    warns = sum(x.level == "warn" for x in findings)
+    print(f"\narch_check: {errors} 个错误，{warns} 个警告" if errors or warns else "arch_check: 通过 ✓")
     return 1 if errors else 0
 
 

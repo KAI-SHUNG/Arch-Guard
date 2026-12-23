@@ -7,24 +7,28 @@
 
 ## §1 规则索引与顶层目录
 
-| 编号 | 设计要求 | 随附工具实际检查范围 | 章节 |
+| 规则（兼容编号） | 设计要求 | 随附工具实际检查范围 | 章节 |
 |---|---|---|---|
-| D1 | 静态依赖向内，组装根注入实现 | 校验已归类代码之间可解析的引用，装配职责需评审 | §3 |
-| D2 | 跨模块只访问公开面，前端功能彼此隔离 | 校验已识别的跨模块引用，数据表归属需评审 | §5、§9 |
-| D3 | 领域无 IO、框架与异步运行时，用例层无具体 IO 驱动与框架 | 匹配禁用库前缀，无法证明运行时没有 IO | §2、§4 |
-| D4 | 模块依赖无环 | 全量扫描已解析的跨模块边，增量和解释模式跳过 | §5 |
-| N1 | 名称体现职责 | 仅匹配配置中的文件名及类型名禁用模式 | §6 |
-| S1 | 控制文件、函数与类型规模 | 默认检查文件非空行数，可选函数、参数、嵌套和公开方法检查 | §6 |
-| Q1 | 不添加检查抑制注释 | 在扫描到的非测试文件中逐行匹配文本，含历史行和字符串 | §8 |
-| X1–X6 | 保护配置与测试、保证交付质量 | 钩子覆盖 X1 的部分路径，Q1 辅助 X2，其他要求靠 Agent 执行与评审 | §8 |
+| `Depend.Layer`（D1） | 静态依赖向内，组装根注入实现 | 校验已归类代码之间可解析的引用，装配职责需评审 | §3 |
+| `Depend.CrossModule`（D2） | 跨模块只访问公开面，前端功能彼此隔离 | 校验已识别的跨模块引用，数据表归属需评审 | §5、§9 |
+| `Depend.ForbiddenImport`（D3） | 领域无 IO、框架与异步运行时，用例层无具体 IO 驱动与框架 | 匹配禁用库前缀，无法证明运行时没有 IO | §2、§4 |
+| `Depend.Cycle`（D4） | 模块依赖无环 | 全量扫描已解析的跨模块边，增量和解释模式跳过 | §5 |
+| `Naming`（N1） | 名称体现职责 | 仅匹配配置中的文件名及类型名禁用模式 | §6 |
+| `Size`（S1） | 控制文件、函数与类型规模 | 默认检查文件非空行数，可选函数、参数、嵌套和公开方法检查 | §6 |
+| `Suppression`（Q1） | 不添加检查抑制注释 | 在扫描到的非测试文件中逐行匹配文本，含历史行和字符串 | §8 |
+| `Feature.Atomic` | 每项只交付一个可独立验收的行为 | 校验清单中的名称与验收条件，粒度需评审 | §7 |
+| `Depend.TaskOrder` | 任务依赖无环，按拓扑序实施 | 校验所列前置任务、环和验收状态 | §7 |
+| `Task.TestFirst` | 新增或改变行为、修 Bug 必须执行 TDD | 校验清单中的失败与通过记录，实际执行顺序需评审 | §7 |
+| 交付约束 | 保护配置与测试、保证交付质量 | 钩子覆盖部分受保护路径，其他要求靠 Agent 执行与评审 | §8 |
 
 默认检查器基于路径模式和静态文本解析。未归类文件仅适用相应文本规则，未解析的引用不进入依赖图。
 用 `python .arch/arch_check.py --explain <项目相对路径>` 核查分类与引用。解释模式只供诊断。
-Stop 固定先运行 `python .arch/arch_check.py` 做全量架构检查，再按顺序运行 `[gate].commands` 的附加命令。默认 `commands = []`，只运行架构检查。`[protection]` 控制额外保护路径和已提交测试。钩子无法验证开发顺序、测试先行或是否完整阅读规范。
+Stop 固定先运行 `python .arch/arch_check.py` 做全量架构检查，再按顺序运行 `[gate].commands` 的附加命令。默认 `commands = []`，仅检查架构和已有的 `arch-tasks.toml`。`[protection]` 控制额外保护路径和已提交测试。钩子无法验证开发顺序、测试先行或是否完整阅读规范。
 
 ```text
 project/
 ├── AGENTS.md              # 完整规范入口与执行流程
+├── arch-tasks.toml        # 多行为开发时按需创建，项目自行维护
 ├── .arch/                 # 本规范、守卫、配置及钩子实现
 ├── protocol/              # 外部契约单一真源：proto / OpenAPI / JSON Schema + 生成产物
 ├── kernel/                # 无业务语义、无 IO、且 ≥3 模块复用的原语（Error基类、分页、Clock接口）
@@ -98,7 +102,7 @@ class User:
 
 ---
 
-## §3 依赖方向与依赖反转（D1 核心）
+## §3 依赖方向与依赖反转
 
 > **核心区别**：运行时 `usecases` 通过多态调用 `infra`，但代码静态 `import` 方向在 `domain ↔ infra` 处反转，具体实现由 `apps/` 在启动时注入。
 
@@ -122,7 +126,7 @@ class User:
 | **`api`** | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | —* |
 | **`facade` / `apps`** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
-*\*跨模块场景仅允许本模块 `infra`/`api` import 他模块 `facade`（D2，见 §5）。*
+*\*跨模块场景仅允许本模块 `infra`/`api` import 他模块 `facade`（`Depend.CrossModule`，见 §5）。*
 
 ### 四语言 DIP、物理隔离与工具链建议
 
@@ -186,7 +190,7 @@ class PgAuthUnitOfWork:
 
 ---
 
-## §5 跨模块协作与零循环（D2、D4）
+## §5 跨模块协作与零循环（`Depend.CrossModule`、`Depend.Cycle`）
 
 每个模块独占自己的数据库表，模块依赖图保持无环（DAG）。跨模块协作仅用两种方式：
 
@@ -197,7 +201,7 @@ class PgAuthUnitOfWork:
 
 ---
 
-## §6 命名、规模、错误翻译与 `kernel` 准入（N1、S1、D3）
+## §6 命名、规模、错误翻译与 `kernel` 准入
 
 ### 后缀词典（文件名 = `<业务名><角色后缀>`）
 - **`domain`**：实体/值对象（无后缀：`User`/`Email`）、`Policy`/`Rule`、`Event`、`Error`、`Repository`/`Store`/`UnitOfWork`、能力接口（`Clock`/`Mailer`）
@@ -206,20 +210,25 @@ class PgAuthUnitOfWork:
 - **`api`**：`Handler`/`Controller`/`Router`、`Consumer`/`Scheduler`、`Request`/`Response`/`Dto`
 - **模块根**：`Facade`/`Module`
 
-### 模糊词正向替代（触发 `N1` 时按此改名）
+### 模糊词正向替代（触发 `Naming` 时按此改名）
 - `AuthManager` → 按动词拆分为独立 `UseCase`（`LoginUser`、`RefreshToken`）
 - `*Helper` / `*Util` → 纯规则放 `domain/*Policy`、转换放 `*Mapper`、通用原语放 `kernel/<具名概念>`
 - `BaseService` → 用组合 + 端口接口 + 装饰器替代继承
 
 ### 规模上限与错误翻译
-- **默认设计目标（S1）**：单文件 ≤ 400 非空行、单函数 ≤ 40 行、参数 ≤ 4（超出改用 `Command`/`Options`）、嵌套 ≤ 3（早返回）、公开方法 ≤ 7、构造依赖 ≤ 5、循环依赖 = 0。
+- **默认设计目标（`Size`）**：单文件 ≤ 400 非空行、单函数 ≤ 40 行、参数 ≤ 4（超出改用 `Command`/`Options`）、嵌套 ≤ 3（早返回）、公开方法 ≤ 7、构造依赖 ≤ 5、循环依赖 = 0。
 - **实际检查**由 `[limits]` 与 `[rules]` 控制。默认只启用 `file_lines = 400`。`function_lines`、`parameters`、`nesting`、`public_methods` 默认均为 `-1`（关闭），分别用正整数启用。Python 使用语法树，其余语言根据常见声明和花括号估算，构造依赖数由评审确认。
 - **分层错误翻译**：`infra`（捕获驱动错 → 翻译为 `DomainError` 或脱敏 `InfraError`）→ `usecases`（透传或补用例错）→ `api`（`ErrorMapper` 映射协议状态码，对外隐藏堆栈与 SQL）。
 - **`kernel` 三条准入**：无业务语义 + 零外部 IO 依赖 + 已被 ≥ 3 个独立模块复用。`protocol` 为跨进程契约单一真源，生成产物不手改。
 
 ---
 
-## §7 测试契约
+## §7 功能验收与测试契约
+
+**功能原子化、依赖拓扑序和测试驱动开发（TDD）是强制开发规范。** 执行步骤和变更处理见根目录 `AGENTS.md`。任务依赖描述验收前提，与代码的静态引用方向分别检查。
+
+- 每项要有能判断成败的预期结果。前置任务通过后才能开始下游。单项独立改动可省清单，仍须验证。
+- 先用失败测试证明行为差距，再以最小改动通过测试，重构后复跑。修 Bug 保留复现测试。纯重构用改动前后均通过的行为测试验证。
 
 - 领域测试覆盖构造约束、状态转换与拒绝分支，全部在内存中运行。
 - 用例测试优先用可复用的内存 Fake。让 Fake 与真实实现共用端口一致性测试，核对错误语义与回滚行为。
@@ -228,27 +237,27 @@ class PgAuthUnitOfWork:
 
 ---
 
-## §8 Agent 交付约束（X1–X6）
+## §8 Agent 交付约束
 
 文件编辑钩子按工具与路径匹配。Stop 在 Git 可用且有 HEAD 时核对受保护文件及已提交测试相对 HEAD 的改动，无法区分用户已有改动和本轮改动。保留用户原有工作。重试次数有上限，钩子放行不代表所有要求已满足。
 
-| 编号 | 红线要求 | 唯一正确动作 |
+| 规则 | 红线要求 | 处理方式 |
 |---|---|---|
-| **X1** | 保持裁判不可篡改（规则、守卫、linter 配置、CI、已提交测试只读） | 修复自身实现代码；确需改动受保护文件走 **X6** |
-| **X2 (Q1)** | 零抑制注释（不加 `#[allow]`、`//nolint`、`# noqa`、`# type: ignore`、`eslint-disable`、`@ts-ignore`） | 解决根因（拆函数、补类型、改分层） |
-| **X3** | 边界全程强类型 | 定义显式 `Command`/`Result`/`DTO`/`Row`，不用 `Any`/`interface{}`/`void*` 绕类型 |
-| **X4** | 真实完整实现与断言 | 写完逻辑并保留全部断言；遇阻塞如实汇报 |
-| **X5** | 聚焦任务范围、保持单责 | 新动词建新 `UseCase`，不顺手重构无关模块 |
-| **X6** | 规则与需求真实冲突时立刻停机 | 列出冲突规则编号、原因与 2 个权衡方案，交由人类裁决并记录 ADR |
+| **ProtectRules** | 保持裁判不可篡改（规则、守卫、linter 配置、CI、已提交测试只读） | 先修正实现。确需修改受保护文件时按 **ResolveConflict** 处理 |
+| **Suppression** | 零抑制注释（不加 `#[allow]`、`//nolint`、`# noqa`、`# type: ignore`、`eslint-disable`、`@ts-ignore`） | 解决根因（拆函数、补类型、改分层） |
+| **TypedBoundary** | 边界全程强类型 | 定义显式 `Command`/`Result`/`DTO`/`Row`，不用 `Any`/`interface{}`/`void*` 绕类型 |
+| **CompleteImplementation** | 真实完整实现与断言 | 写完逻辑并保留全部断言，遇阻塞如实汇报 |
+| **TaskScope** | 聚焦任务范围、保持单责 | 新动词建新 `UseCase`，不顺手重构无关模块 |
+| **ResolveConflict** | 规则与需求真实冲突时立刻停机 | 列出冲突规则名称、原因与 2 个权衡方案，交由人类裁决并记录 ADR |
 
 ---
 
 ## §9 规模伸缩与 Web 前端（独立工程）
 
 - **规模演进**：保持依赖方向，按需将层从单文件拆为目录、包或服务。目录变动、拆 crate 或拆服务时，同步核对 `.arch/config.toml` 的语言选择、层路径、导入解析与模块标识。
-- **存量项目**：可先将 `[rules]` 下的 `suppressions` 设为 `"warn"`，仅影响 Q1。增量命令按变更文件检查，不能代替全量循环检测。
+- **存量项目**：可先将 `[rules]` 下的 `suppressions` 设为 `"warn"`，仅影响 `Suppression`。增量命令按变更文件检查，不能代替全量循环检测。
 - **Web 前端（`web/src/`）**：
   - 目录：`app/`（入口/路由/Provider）→ `pages/`（仅拼装 features）→ `features/<biz>/{api.ts,model/,ui/,index.ts}` → `shared/{api/,ui/,lib/,styles/}`。
-  - 单向依赖：`web_app → web_pages → web_feature → web_shared`（D1）。
-  - `features/*` 之间零横向 import（D2），联动由 `pages/` 组合或经路由/`shared` 事件总线传递。
+  - 单向依赖：`web_app → web_pages → web_feature → web_shared`（`Depend.Layer`）。
+  - `features/*` 之间零横向 import（`Depend.CrossModule`），联动由 `pages/` 组合或经路由/`shared` 事件总线传递。
   - 类型从 `protocol/` 生成到 `shared/api/`；全局 CSS 变量（Design Tokens）仅放 `shared/styles/`，组件使用局部作用域样式。

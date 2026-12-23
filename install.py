@@ -222,7 +222,7 @@ class Installer:
             raise ValueError("manifest 包含未知客户端")
         self.plan("AGENTS.md", agent_instructions(self.read("AGENTS.md")))
         self.project_config(language)
-        for name in ("defaults.toml", "arch_config.py", "arch_check.py", "metrics.py",
+        for name in ("defaults.toml", "arch_config.py", "arch_check.py", "task_plan.py", "metrics.py",
                      "ARCHITECTURE.md", ".gitignore", "hooks/core.py"):
             self.manage(".arch/" + name)
         if enabled & {"codex", "antigravity"}:

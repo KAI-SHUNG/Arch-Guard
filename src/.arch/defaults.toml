@@ -28,13 +28,13 @@ web = "."
 web = "."
 
 [rules]
-dependencies = "error"       # D1
-cross_module = "error"       # D2
-forbidden_imports = "error"  # D3
-cycles = "error"             # D4
-naming = "error"             # N1
-size = "error"               # S1
-suppressions = "error"       # Q1
+dependencies = "error"       # Depend.Layer
+cross_module = "error"       # Depend.CrossModule
+forbidden_imports = "error"  # Depend.ForbiddenImport
+cycles = "error"             # Depend.Cycle
+naming = "error"             # Naming
+size = "error"               # Size
+suppressions = "error"       # Suppression
 
 [limits]
 file_lines = 400
@@ -122,7 +122,7 @@ paths = ["web/src/features/{module}/**"]
 name = "web_shared"
 paths = ["web/src/shared/**"]
 
-# ---------------------------------------------------------------- D1：同模块内可依赖的层（同层互相依赖总是允许）
+# ---------------------------------------------------------------- Depend.Layer：同模块内可依赖的层（同层互相依赖总是允许）
 [allow]
 kernel      = []
 protocol    = []
@@ -138,12 +138,12 @@ web_feature = ["web_shared"]
 web_pages   = ["web_feature", "web_shared"]
 web_app     = ["web_pages", "web_feature", "web_shared"]
 
-# ---------------------------------------------------------------- D2：跨模块访问
+# ---------------------------------------------------------------- Depend.CrossModule：跨模块访问
 [cross_module]
 sources = ["infra", "api"]   # 只有这些层可以访问别的模块（apps 不属于模块，不受此限）
 targets = ["facade"]         # 且只能访问对方的 facade
 
-# ---------------------------------------------------------------- D3：层内禁用的库（前缀匹配；@组名 引用下方分组）
+# ---------------------------------------------------------------- Depend.ForbiddenImport：层内禁用的库（前缀匹配；@组名 引用下方分组）
 [forbid_imports]
 domain   = ["@io", "@async_runtime"]
 usecases = ["@io"]
@@ -164,16 +164,16 @@ io = [
 ]
 async_runtime = ["tokio", "async_std", "asyncio", "trio"]
 
-# ---------------------------------------------------------------- N1：禁用命名
+# ---------------------------------------------------------------- Naming：禁用命名
 [naming]
 scope = ["**/modules/**", "**/internal/**", "**/platform/**", "**/kernel/**", "web/src/**"]
 banned = ["Manager", "Helper", "Util", "Common", "Base", "Misc", "Stuff"]
 
-# ---------------------------------------------------------------- S1：规模检查范围
+# ---------------------------------------------------------------- Size：规模检查范围
 [size]
 scope = ["**"]
 
-# ---------------------------------------------------------------- Q1：检查抑制注释（级别见 rules.suppressions）
+# ---------------------------------------------------------------- Suppression：检查抑制注释（级别见 rules.suppressions）
 [suppressions]
 pattern = '#!?\[allow\(|//\s*nolint|NOLINT|#\s*noqa|#\s*type:\s*ignore|#\s*pylint:\s*disable|eslint-disable|@ts-ignore|@ts-nocheck|@ts-expect-error|#\s*pragma:\s*no\s*cover'
 allow_files = []

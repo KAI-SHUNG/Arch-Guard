@@ -4,7 +4,7 @@ Arch-Guard 为开发者和 AI 编程助手提供一套模块化单体架构，�
 
 - **[架构规范](src/.arch/ARCHITECTURE.md)** 约定如何按业务拆模块，如何在模块内分开业务规则、用例、外部实现和请求入口，并给出依赖矩阵、命名和测试约定。
 - **静态检查器** 检查层间依赖、跨模块访问、禁用库、模块环、命名、代码规模和抑制检查的注释。支持 Rust、Go、Python、C/C++ 和 JavaScript/TypeScript。
-- **[Agent 指令](src/AGENTS.md)与钩子** 接入 Antigravity、Codex 和 Claude Code。编辑时提供增量反馈，任务结束时执行全量检查，并核对受保护文件的改动。
+- **[开发流程](src/AGENTS.md)** 强制按可验收行为拆分功能，按依赖拓扑序实施，逐项执行测试驱动开发（TDD）。Antigravity、Codex 和 Claude Code 共用这套流程和检查器。
 
 ## 样板项目
 
@@ -52,15 +52,41 @@ my-project/
 3. `domain/user.py` 中的 `User` 累加失败次数。达到五次时，**锁定账户**，并产生 `AccountLockedEvent`。
 4. 用例通过仓储接口**保存用户状态**，由 `infra/sqlite_user_repository.py` 写入 SQLite。`api` 将用例结果映射为 HTTP 响应。
 
-把锁定阈值从五次改为三次，修改领域规则和对应测试即可。把 SQLite 换成 PostgreSQL，主要改动集中在 `infra/` 的仓储实现、`platform/db/` 的连接管理和 `apps/server/` 的装配代码。
+把 SQLite 换成 PostgreSQL，主要改动集中在 `infra/` 的仓储实现、`platform/db/` 的连接管理和 `apps/server/` 的装配代码。
 
-如果在 `domain/user.py` 第一行直接写入 `import sqlite3`，Arch-Guard 会指出违规位置和规则编号。
+如果在 `domain/user.py` 第一行直接写入 `import sqlite3`，Arch-Guard 会指出违规位置和规则名称。诊断首行保留旧编号，兼容已有脚本。
 
 ```text
 modules/auth/domain/user.py:1: error[D3] domain 层禁止使用 `sqlite3`
+    Depend.ForbiddenImport · 把 IO 或框架调用移到适配器，通过 domain/ports 访问外部能力（§2、§4）。
 ```
 
-业务测试则负责验证第四次失败时账户仍可用、第五次失败时账户被锁定。
+## 怎样拆分和验收功能
+
+**每个任务交付一个能单独验证的行为。** “记录登录失败”和“第五次失败后锁定”各有验收条件。建表、写 SQL 和接入路由属于实现步骤。任务和测试用行为命名，避免单字母编号。
+
+单个独立行为直接做，简要报告验收和测试结果。多个行为在项目根目录共用一个 `arch-tasks.toml`，由项目按需创建，安装和升级均不会改写。下面的示例中，第一项已经验收，第二项刚就绪。
+
+```toml
+[FeatureCountFailures]
+accept = "密码错误时，失败次数加一"
+red = "test_failed_login 预期 1，实际 0"
+green = "test_failed_login 和登录回归通过"
+
+[FeatureLockAccount]
+depends_on = ["FeatureCountFailures"]
+accept = "第四次失败仍可登录，第五次失败后锁定"
+```
+
+运行 `python .arch/arch_check.py --tasks` 按拓扑序查看清单。只列直接前置，先做就绪任务。先运行测试并确认失败原因，再填 `red`。最小实现通过后按需重构，复跑相关测试和增量检查，通过后填 `green`，再做下游任务。
+
+| 遇到变化 | 怎样处理 |
+|---|---|
+| 锁定阈值从五次改为三次 | 未完成时更新验收条件。已验收时新增 `TaskChangeLockThreshold`，先验证第二次与第三次的边界，再改规则并回归相关下游。若与受保护的旧断言冲突，按规范 §8 处理。 |
+| 补一个边界场景 | 在当前行为下加测试。改一行逻辑也执行 TDD。纯重构复跑原行为测试，纯文案或样式改动直接核对效果。 |
+| 修复登录成功后计数未清零 | 先用回归测试复现，再修复并保留测试。单个独立 Bug 无需另建清单。 |
+
+增量和全量检查都会校验已有清单，拒绝缺失前置、依赖环、提前开始下游和缺少 `red` 的通过记录。增量允许进行中的任务，全量与 Stop 拒绝只有 `red` 的任务。尚未开始的任务可以保留。检查器只核对声明，无法推断遗漏的任务、验证测试质量或证明实际执行顺序。项目测试可加入 `[gate].commands`。
 
 ## 如何开始
 
@@ -88,7 +114,7 @@ python .arch/arch_check.py
 
 样板中的 `user.py` 应显示 `层=domain 模块=modules/auth`。若显示“未归类”，请先核对 `.arch/config.toml` 的 `[project]`，特殊布局可覆盖 `[[layers]]` 和 `[resolve]`。**未归类文件会跳过依赖检查**，全量通过也不能说明覆盖了全部业务代码。
 
-- **增量检查**用 `python .arch/arch_check.py --changed HEAD`，只检查变更文件，跳过模块环检测。Git 或基准不可用时回退到全量。
+- **增量检查**用 `python .arch/arch_check.py --changed HEAD`，检查变更的源码和已有任务清单，跳过模块环检测。Git 或基准不可用时回退到全量源码扫描。
 - **退出码**为 `0` 通过、`1` 违规、`2` 配置或参数错误。`--explain` 仅供诊断。
 - **启用钩子前**请检查脚本和命令，按客户端要求信任项目和钩子。Codex 可用 `/hooks` 查看。钩子有重试上限，需要强制合并检查时请在 CI 独立运行全量命令。
 
@@ -142,6 +168,7 @@ my-project/
 ├── .arch/
 │   ├── ARCHITECTURE.md       # 完整规范
 │   ├── arch_check.py         # 静态检查器
+│   ├── task_plan.py          # 任务依赖与测试记录检查
 │   ├── config.toml           # 只写项目差异，升级保留
 │   ├── defaults.toml         # 版本自带的规则与语言布局
 │   ├── arch_config.py        # 守卫和钩子共用的配置加载器
@@ -207,7 +234,7 @@ flowchart LR
     api --> protocol["protocol · 外部契约"]
 ```
 
-图中箭头表示主要静态依赖。运行时，用例通过注入的端口调用具体实现。全部允许关系见[规范 §3](src/.arch/ARCHITECTURE.md#3-依赖方向与依赖反转d1-核心)。
+图中箭头表示主要静态依赖。运行时，用例通过注入的端口调用具体实现。全部允许关系见[规范 §3](src/.arch/ARCHITECTURE.md#3-依赖方向与依赖反转)。
 
 ### 为什么把端口放在 domain
 
