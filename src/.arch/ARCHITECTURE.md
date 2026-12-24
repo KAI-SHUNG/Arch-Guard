@@ -15,7 +15,7 @@
 | `Depend.Cycle`（D4） | 模块依赖无环 | 全量扫描已解析的跨模块边，增量和解释模式跳过 | §5 |
 | `Naming`（N1） | 名称体现职责 | 仅匹配配置中的文件名及类型名禁用模式 | §6 |
 | `Size`（S1） | 控制文件、函数与类型规模 | 默认检查文件非空行数，可选函数、参数、嵌套和公开方法检查 | §6 |
-| `Suppression`（Q1） | 不添加检查抑制注释 | 在扫描到的非测试文件中逐行匹配文本，含历史行和字符串 | §8 |
+| 禁止跳过检查（Q1） | 不用注释或代码属性让工具忽略问题 | 逐行匹配扫描范围内的非测试文件。旧代码和字符串中的相同文本也会被报告 | §8 |
 | `Feature.Atomic` | 每项只交付一个可独立验收的行为 | 校验清单中的名称与验收条件，粒度需评审 | §7 |
 | `Depend.TaskOrder` | 任务依赖无环，按拓扑序实施 | 校验所列前置任务、环和验收状态 | §7 |
 | `Task.TestFirst` | 新增或改变行为、修 Bug 必须执行 TDD | 校验清单中的失败与通过记录，实际执行顺序需评审 | §7 |
@@ -30,15 +30,15 @@ project/
 ├── AGENTS.md              # 完整规范入口与执行流程
 ├── arch-tasks.toml        # 多行为开发时按需创建，项目自行维护
 ├── .arch/                 # 本规范、守卫、配置及钩子实现
-├── protocol/              # 外部契约单一真源：proto / OpenAPI / JSON Schema + 生成产物
+├── protocol/              # 对外接口定义（proto / OpenAPI / JSON Schema）及据此生成的代码
 ├── kernel/                # 无业务语义、无 IO、且 ≥3 模块复用的原语（Error基类、分页、Clock接口）
 ├── modules/<biz>/         # 业务模块（Go 惯例 internal/<biz>/），每模块结构完全对称：
-│   ├── domain/            # 实体、值对象、业务规则、领域事件、领域错误、端口接口（纯内存零IO）
+│   ├── domain/            # 业务对象、规则、事件、错误和所需的外部接口。只在内存中计算
 │   ├── usecases/          # 单动词 UseCase、Command/Query/Result、事务编排
-│   ├── infra/             # 出站适配器：端口实现（DB/缓存/第三方SDK/跨模块ACL）、Row/Mapper
+│   ├── infra/             # 实现数据库、缓存、第三方服务和其他模块的访问接口，转换数据格式
 │   ├── api/               # 入站适配器：HTTP/gRPC/CLI/MQ消费者、DTO校验与错误映射
 │   └── module.*           # facade：极简对外出口 + 本模块内部装配函数
-├── platform/              # 业务无关技术底座：DB连接池、HTTP Server壳、MQ客户端、日志追踪
+├── platform/              # 通用组件，如数据库连接池、HTTP 服务器、消息队列客户端和日志工具
 ├── apps/<bin>/            # 唯一组装根（Go 惯例 cmd/<bin>/）：读配置、建 platform、装配 modules
 ├── web/                   # 独立前端工程（见 §9）
 └── tests/                 # 跨模块端到端 / 契约测试
@@ -46,16 +46,19 @@ project/
 
 ---
 
-## §2 模块内五层职责契约
+## §2 模块内各层的职责
 
-### 1. `domain/` —— 业务真相与端口声明（核心充血层）
-- **值对象**：构造即合法（`Email::parse`），保证类型携带合法性约束。
-- **实体与聚合**：用业务方法封装状态转换与不变量（`user.record_login_failure()`），状态变更时产出不可变领域事件。
-- **策略与错误**：纯计算规则放 `*Policy`；业务失败用领域错误枚举（`AccountLockedError`），只使用业务词汇。
-- **端口（`ports.*`）**：声明所需外部能力接口（`UserRepository`、`PasswordHasher`、`AuthUnitOfWork`），方法签名只出现 `domain` 类型、`kernel` 与语言基础类型。用例编排仍归 `usecases`，由 `infra` 实现端口并翻译外部类型。
+### 1. `domain/` —— 定义业务规则和所需的外部接口
+
+例如，登录失败后，`User` 负责累计失败次数，并在达到上限时锁定账号。`usecases/` 负责安排读取、调用和保存的顺序，`infra/` 负责读写数据库。
+
+- **值对象**在创建时校验输入。例如，`Email::parse` 遇到无效地址时返回错误。
+- **实体与聚合**通过业务方法修改状态，并确保每次修改都符合业务规则。例如，`user.record_login_failure()` 在账号锁定时生成一条不可修改的事件。
+- **策略**（`*Policy`）负责只涉及计算的规则。用**业务错误**枚举表示失败原因，例如 `AccountLockedError`。
+- **外部接口（端口）**在 `ports.*` 中声明，例如 `UserRepository`、`PasswordHasher` 和 `AuthUnitOfWork`。参数和返回值只用 `domain`、`kernel` 或语言内置的基础类型。由 `infra/` 实现接口并转换外部数据类型。
 
 ```python
-# 标准正例：零 IO、零 ORM、不变量自洽、端口纯抽象
+# 业务对象自行校验输入和执行规则，无需访问数据库或网络。
 @dataclass(frozen=True)
 class Email:
     value: str
@@ -95,7 +98,7 @@ class User:
 - 在边界捕获驱动/网络错误，翻译为 `domain` 业务错误（如唯一键冲突 → `EmailAlreadyTaken`）或脱敏的 `InfraError`。
 
 ### 4. `api/` —— 入站适配器层
-- 薄三步：**解析并校验请求 DTO → 构造 `Command` 调用 `UseCase` → 将 `Result`/`DomainError` 映射为 `protocol` 响应 DTO 与协议状态码**。
+- 只做三件事，依次为解析并校验请求 DTO、构造 `Command` 调用 `UseCase`、将 `Result` 或 `DomainError` 转为 `protocol` 响应 DTO 和状态码。
 
 ### 5. `facade`（模块根文件 `mod.rs` / `module.go` / `__init__.py`）
 - 仅导出对外承诺的极简公开接口（查询 Facade / 公开事件 / 装配工厂 `build_module`），保持内部五层私有。
@@ -184,17 +187,17 @@ class PgAuthUnitOfWork:
             return fn(_PgTxScope(users=PgUserRepository(conn), outbox=PgOutboxRepository(conn)))
 ```
 
-### 边界模型与组装根铁律
+### 各层的数据类型和应用启动流程
 1. **三套独立模型**：`protocol`/`api`（DTO）≠ `domain`（Entity）≠ `infra`（Row/ORM），经显式 `Mapper` 双向转换。
 2. **唯一组装根 `apps/`**：仅 `apps/<bin>/` 读取环境变量/配置文件并解析为强类型 Config，按 `Config → platform → modules → api → 启动/优雅停机` 装配，向下单向注入。
 
 ---
 
-## §5 跨模块协作与零循环（`Depend.CrossModule`、`Depend.Cycle`）
+## §5 跨模块调用与避免循环依赖（`Depend.CrossModule`、`Depend.Cycle`）
 
 每个模块独占自己的数据库表，模块依赖图保持无环（DAG）。跨模块协作仅用两种方式：
 
-1. **同步调用（防腐层 ACL）**：调用方 `A/domain/ports` 用自己的业务词汇定义窄接口（如 `CustomerDirectory.is_active`）→ `A/infra` 写薄适配器 import `B` 的 **`facade`** 并翻译类型 → `apps/` 注入。`A/domain` 与 `A/usecases` 中不出现 `B`。
+1. **同步调用**时，模块 A 在 `A/domain/ports` 中只声明自己需要的方法，例如 `CustomerDirectory.is_active`。`A/infra` 通过模块 B 的公开接口（`facade`）调用 B 并转换数据类型。`apps/` 负责注入该实现。`A/domain` 和 `A/usecases` 不引用 B。
 2. **异步领域事件（优先用于写操作解耦）**：`A` 将事件经 `platform/bus` 发布 → `B/api/*Consumer` 订阅并调用 `B/usecases` 用例。
 
 > 若两模块出现双向依赖，将至少一条边改为异步领域事件，或把共享业务概念抽出为独立模块 `C`。
@@ -219,7 +222,8 @@ class PgAuthUnitOfWork:
 - **默认设计目标（`Size`）**：单文件 ≤ 400 非空行、单函数 ≤ 40 行、参数 ≤ 4（超出改用 `Command`/`Options`）、嵌套 ≤ 3（早返回）、公开方法 ≤ 7、构造依赖 ≤ 5、循环依赖 = 0。
 - **实际检查**由 `[limits]` 与 `[rules]` 控制。默认只启用 `file_lines = 400`。`function_lines`、`parameters`、`nesting`、`public_methods` 默认均为 `-1`（关闭），分别用正整数启用。Python 使用语法树，其余语言根据常见声明和花括号估算，构造依赖数由评审确认。
 - **分层错误翻译**：`infra`（捕获驱动错 → 翻译为 `DomainError` 或脱敏 `InfraError`）→ `usecases`（透传或补用例错）→ `api`（`ErrorMapper` 映射协议状态码，对外隐藏堆栈与 SQL）。
-- **`kernel` 三条准入**：无业务语义 + 零外部 IO 依赖 + 已被 ≥ 3 个独立模块复用。`protocol` 为跨进程契约单一真源，生成产物不手改。
+- **`kernel`** 只放与具体业务无关、不依赖外部 IO、且已被至少三个独立模块复用的代码。
+- **跨进程接口**以 `protocol` 中的定义为准。修改接口后重新生成代码，禁止手动修改生成的文件。
 
 ---
 
@@ -241,23 +245,23 @@ class PgAuthUnitOfWork:
 
 文件编辑钩子按工具与路径匹配。Stop 在 Git 可用且有 HEAD 时核对受保护文件及已提交测试相对 HEAD 的改动，无法区分用户已有改动和本轮改动。保留用户原有工作。重试次数有上限，钩子放行不代表所有要求已满足。
 
-| 规则 | 红线要求 | 处理方式 |
+| 规则 | 必须遵守的要求 | 处理方式 |
 |---|---|---|
-| **ProtectRules** | 保持裁判不可篡改（规则、守卫、linter 配置、CI、已提交测试只读） | 先修正实现。确需修改受保护文件时按 **ResolveConflict** 处理 |
-| **Suppression** | 零抑制注释（不加 `#[allow]`、`//nolint`、`# noqa`、`# type: ignore`、`eslint-disable`、`@ts-ignore`） | 解决根因（拆函数、补类型、改分层） |
+| **ProtectRules** | 规则、检查器、静态检查配置、CI 和已提交的测试均为只读 | 先修正实现。确需修改受保护文件时按 **ResolveConflict** 处理 |
+| **禁止跳过检查**（Q1） | 不用 `#[allow(...)]`、`//nolint`、`# noqa`、`# type: ignore`、`eslint-disable` 或 `@ts-ignore` 等写法让工具忽略问题 | 例如，类型检查提示参数类型不符时，核对函数声明和调用处，修正传入的值或类型声明 |
 | **TypedBoundary** | 边界全程强类型 | 定义显式 `Command`/`Result`/`DTO`/`Row`，不用 `Any`/`interface{}`/`void*` 绕类型 |
 | **CompleteImplementation** | 真实完整实现与断言 | 写完逻辑并保留全部断言，遇阻塞如实汇报 |
 | **TaskScope** | 聚焦任务范围、保持单责 | 新动词建新 `UseCase`，不顺手重构无关模块 |
-| **ResolveConflict** | 规则与需求真实冲突时立刻停机 | 列出冲突规则名称、原因与 2 个权衡方案，交由人类裁决并记录 ADR |
+| **ResolveConflict** | 规则与需求无法同时满足时立即暂停 | 说明哪条规则与需求冲突、原因和两种方案的取舍。请维护者决定并写入架构决策记录（ADR） |
 
 ---
 
 ## §9 规模伸缩与 Web 前端（独立工程）
 
 - **规模演进**：保持依赖方向，按需将层从单文件拆为目录、包或服务。目录变动、拆 crate 或拆服务时，同步核对 `.arch/config.toml` 的语言选择、层路径、导入解析与模块标识。
-- **存量项目**：可先将 `[rules]` 下的 `suppressions` 设为 `"warn"`，仅影响 `Suppression`。增量命令按变更文件检查，不能代替全量循环检测。
+- **已有项目**可先将 `[rules]` 下的 `suppressions` 设为 `"warn"`，让“禁止跳过检查”这条规则只发出警告。增量命令按变更文件检查，不能代替全量循环检测。
 - **Web 前端（`web/src/`）**：
   - 目录：`app/`（入口/路由/Provider）→ `pages/`（仅拼装 features）→ `features/<biz>/{api.ts,model/,ui/,index.ts}` → `shared/{api/,ui/,lib/,styles/}`。
   - 单向依赖：`web_app → web_pages → web_feature → web_shared`（`Depend.Layer`）。
-  - `features/*` 之间零横向 import（`Depend.CrossModule`），联动由 `pages/` 组合或经路由/`shared` 事件总线传递。
+  - `features/*` 下的不同功能之间禁止直接导入（`Depend.CrossModule`）。需要联动时，由 `pages/` 组合，或通过路由、`shared` 中的事件总线传递信息。
   - 类型从 `protocol/` 生成到 `shared/api/`；全局 CSS 变量（Design Tokens）仅放 `shared/styles/`，组件使用局部作用域样式。

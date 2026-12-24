@@ -44,7 +44,7 @@ HINTS = {
     "D4": "Depend.Cycle · 用领域事件解耦，或把共同部分抽成新模块（§5）。",
     "N1": "Naming · 按 §6 后缀词典重命名，按动词拆分职责。",
     "S1": "Size · 核对规模指标，按职责拆分文件、类型或函数（§6）。",
-    "Q1": "Suppression · 修复导致检查失败的根因，确需例外时由维护者裁决（§8）。",
+    "Q1": "禁止跳过检查 · 请核对这行代码。若它让工具忽略问题，请移除该指令并修复问题。确需例外时请联系维护者（§8）。",
 }
 
 
@@ -400,7 +400,7 @@ class Checker:
         if self.sup_re and self.levels["Q1"] != "off" and not matches_any(self.sup_allow, rel):
             for i, line in enumerate(lines, 1):
                 if self.sup_re.search(line):
-                    out.append(Finding("Q1", rel, i, f"抑制注释：`{line.strip()[:60]}`"))
+                    out.append(Finding("Q1", rel, i, f"发现可能跳过检查的写法 `{line.strip()[:60]}`"))
         return out
 
     @staticmethod

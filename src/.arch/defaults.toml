@@ -34,7 +34,7 @@ forbidden_imports = "error"  # Depend.ForbiddenImport
 cycles = "error"             # Depend.Cycle
 naming = "error"             # Naming
 size = "error"               # Size
-suppressions = "error"       # Suppression
+suppressions = "error"       # 禁止用注释或代码属性跳过检查
 
 [limits]
 file_lines = 400
@@ -173,7 +173,7 @@ banned = ["Manager", "Helper", "Util", "Common", "Base", "Misc", "Stuff"]
 [size]
 scope = ["**"]
 
-# ---------------------------------------------------------------- Suppression：检查抑制注释（级别见 rules.suppressions）
+# ---------------------------------------------------------------- 匹配可能跳过检查的写法（级别见 rules.suppressions）
 [suppressions]
 pattern = '#!?\[allow\(|//\s*nolint|NOLINT|#\s*noqa|#\s*type:\s*ignore|#\s*pylint:\s*disable|eslint-disable|@ts-ignore|@ts-nocheck|@ts-expect-error|#\s*pragma:\s*no\s*cover'
 allow_files = []

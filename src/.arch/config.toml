@@ -19,7 +19,7 @@ language = "generic"  # 选择目录布局，仍扫描所有支持的语言
 # cycles = "error"             # 模块环，仅全量
 # naming = "error"             # 文件名和类型名
 # size = "error"               # 规模限制
-# suppressions = "error"       # 抑制检查的注释
+# suppressions = "error"       # 禁止用注释或代码属性跳过检查
 
 # [limits]
 # file_lines = 400  # 文件非空行上限，测试文件除外
