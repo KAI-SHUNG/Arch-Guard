@@ -5,6 +5,25 @@ Arch-Guard 为开发者和 AI 编程助手提供一套模块化单体架构，�
 - **[架构规范](src/.arch/ARCHITECTURE.md)** 约定如何按业务拆模块，如何在模块内分开业务规则、用例、外部实现和请求入口，并给出依赖矩阵、命名和测试约定。
 - **静态检查器** 检查层间依赖、跨模块访问、禁用库、循环依赖、命名和代码规模，也会报告可能让工具跳过检查的注释或代码属性。支持 Rust、Go、Python、C/C++ 和 JavaScript/TypeScript。
 - **[开发流程](src/AGENTS.md)** 强制按可验收行为拆分功能，按依赖拓扑序实施，逐项执行测试驱动开发（TDD）。Antigravity、Codex 和 Claude Code 共用这套流程和检查器。
+- **[UML 驱动开发](src/.arch/UML.md)** 可选。AI 在编码前画用例图、组件图、类图和时序图，锁定模块目录和类型文件。实现后由程序对照结构，独立子智能体复核行为。
+
+## 让 AI 先设计再实现
+
+```sh
+python install.py init ../my-project --language rust --uml
+```
+
+只需 Python 3.11+ 标准库。空项目从第一个业务需求开始建图。AI 读到安装后的 `AGENTS.md` 时，会得到以下流程。项目自己维护 `architecture/` 下的 PlantUML 文件，升级保留。已有项目也可运行 `upgrade ../my-project --uml`。已有 `architecture/components.puml` 时会自动启用，接入前请对照[语法和 Rust 示例](src/.arch/UML.md)。
+
+| 时机 | AI 执行的命令 | 作用 |
+|---|---|---|
+| 新需求 | `python .arch/arch_check.py --design` | 检查四种图和跨图引用，允许代码尚未创建 |
+| 设计完成 | `python .arch/arch_check.py --lock-design` | 锁定设计，开始按图执行 TDD |
+| 维护已有功能 | `python .arch/arch_check.py --impact Store` | 查找相关类、文件和用例。也接受设计 ID 和路径 |
+| 维护者确认设计变更 | `python .arch/arch_check.py --revise-design` | 只改受影响的图，重新校验锁定后再实现 |
+| 测试通过后 | `python .arch/arch_check.py --review` | 全量检查并核对本地独立审查回执。缺少回执时给出派发指令 |
+
+程序核查已归类源码、声明的成员、接口和跨模块静态依赖。Python 使用 AST，其他语言匹配常见声明。关键时序和异常分支由测试和只读子智能体验证。Stop 提醒主线程派发审查，审查子智能体通过客户端事件回传结论。代码、测试源码、UML 或任务清单变动后旧回执失效。普通全量检查不要求回执。客户端未启用钩子、不能派发或重试耗尽时，不能据此认定独立审查已通过。
 
 ## 样板项目
 

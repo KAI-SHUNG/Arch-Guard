@@ -29,6 +29,9 @@ except ModuleNotFoundError:
 from arch_config import RULES, compile_globs, load, matches_any
 from metrics import exceeded
 from task_plan import task_rows
+import uml_guard
+import uml_review
+from uml_types import Inventory
 
 LANG_BY_EXT = {
     ".py": "py", ".go": "go", ".rs": "rs",
@@ -38,6 +41,7 @@ LANG_BY_EXT = {
 }
 
 HINTS = {
+    "UML": "请对照 architecture/ 下的设计和 .arch/UML.md。",
     "D1": "Depend.Layer · 在 domain/ports 定义接口，由 infra 实现、facade/apps 注入（§3）。",
     "D2": "Depend.CrossModule · 仅 infra 或 api 可引用其他模块的 facade。由 infra 适配器实现本模块的端口（§5）。前端功能由页面组合，公共能力放 shared（§9）。",
     "D3": "Depend.ForbiddenImport · 把 IO 或框架调用移到适配器，通过 domain/ports 访问外部能力（§2、§4）。",
@@ -310,6 +314,7 @@ class Checker:
         self.sup_re = re.compile(sp["pattern"]) if sp.get("pattern") else None
         self.sup_allow = compile_globs(sp.get("allow_files", []))
         self.cfg = cfg
+        self.design = None
 
     def walk(self) -> list[Path]:
         files = []
@@ -328,6 +333,9 @@ class Checker:
 
     def run(self, changed: set[str] | None, explain: str | None) -> list[Finding]:
         all_files = self.walk()
+        uml = Inventory(self.design) if not explain and (self.design or self.cfg["uml"]["required"]) else None
+        if uml and changed and any(p.endswith((".puml", "Cargo.toml", "go.mod")) for p in changed):
+            changed = None
         resolver = Resolver(self.root, self.cfg, all_files)
         findings: list[Finding] = []
         edges: dict[str, dict[str, tuple[str, int]]] = {}
@@ -339,14 +347,16 @@ class Checker:
             if explain and rel != explain.replace("\\", "/"):
                 continue
             text = f.read_text(encoding="utf-8", errors="ignore")
-            findings += self.check_file(f, rel, lang, text, resolver, edges, explain is not None)
+            findings += self.check_file(f, rel, lang, text, resolver, edges, explain is not None, uml)
+        if uml:
+            findings += [Finding("UML", path, n, msg) for path, n, msg in uml.compare(changed)]
         if changed is None and explain is None and self.levels["D4"] != "off":
             findings += self.check_cycles(edges)
         for finding in findings:
-            finding.level = self.levels[finding.rule]
+            finding.level = self.levels.get(finding.rule, "error")
         return [finding for finding in findings if finding.level != "off"]
 
-    def check_file(self, f, rel, lang, text, resolver, edges, explain) -> list[Finding]:
+    def check_file(self, f, rel, lang, text, resolver, edges, explain, uml) -> list[Finding]:
         out: list[Finding] = []
         is_test = matches_any(self.test_res, rel)
         lines = text.splitlines()
@@ -358,8 +368,12 @@ class Checker:
         if explain:
             print(f"{rel}: 层={src[0] if src else '未归类'} 模块={src[1] if src else '-'} 测试文件={is_test}")
         if src is None:
+            if uml and uml.design and not is_test and any(rel.startswith(p + "/") for p in uml.design.by_path):
+                out.append(Finding("UML", rel, 1, "业务模块内源码未归类，请核对布局"))
             return out
         s_layer, s_mod = src
+        if uml and s_mod and not is_test:
+            uml.add(s_mod, rel, lang, text)
         for n, raw in extract(lang, text):
             if not is_test:
                 for p in self.forbid.get(s_layer, []):
@@ -373,6 +387,8 @@ class Checker:
                 continue
             t_layer, t_mod = tgt
             if s_mod and t_mod and s_mod != t_mod:
+                if uml and not is_test:
+                    uml.edge(s_mod, t_mod, rel, n)
                 edges.setdefault(s_mod, {}).setdefault(t_mod, (rel, n))
                 if not (t_layer in self.cm_targets and s_layer in self.cm_sources):
                     out.append(Finding("D2", rel, n, f"{s_mod}/{s_layer} 不得访问 {t_mod}/{t_layer}"))
@@ -446,7 +462,7 @@ class Checker:
 
 def git_changed(root: Path, base: str) -> set[str] | None:
     try:
-        diff = subprocess.check_output(["git", "diff", "--name-only", "-z", "--relative", base, "--", "."], cwd=root)
+        diff = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", "--relative", base, "--", "."], cwd=root)
         new = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=root)
     except (OSError, subprocess.CalledProcessError):
         return None
@@ -469,13 +485,17 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="架构守卫（规则见 .arch/ARCHITECTURE.md）")
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     ap.add_argument("--config", type=Path, help="指定替代 config.toml 的项目覆盖文件")
-    ap.add_argument("--changed", metavar="BASE", help="只检查相对 BASE 改动/新增的文件")
-    ap.add_argument("--explain", metavar="FILE", help="打印某文件的层归属与依赖解析")
-    ap.add_argument("--tasks", action="store_true", help="只校验 arch-tasks.toml 并按依赖顺序显示任务")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--changed", metavar="BASE", help="检查相对 BASE 变更的文件")
+    mode.add_argument("--explain", metavar="FILE", help="打印文件所属层和导入解析")
+    mode.add_argument("--tasks", action="store_true", help="校验并显示任务")
+    mode.add_argument("--design", action="store_true", help="编码前校验四种 UML 图")
+    mode.add_argument("--lock-design", action="store_true", help="校验并锁定 UML，进入实现阶段")
+    mode.add_argument("--revise-design", action="store_true", help="取得维护者确认后重新进入设计阶段")
+    mode.add_argument("--impact", metavar="ID", help="按标识或路径列出关联设计和用例")
+    mode.add_argument("--review", action="store_true", help="全量检查并要求独立审查通过")
     a = ap.parse_args(argv)
     root = Path(a.root).resolve()
-    if a.tasks and (a.changed or a.explain):
-        ap.error("--tasks 不能与 --changed 或 --explain 合用")
     plan = root / "arch-tasks.toml"
     if a.tasks:
         problem = check_tasks(plan, show=True, require_green=False)
@@ -492,7 +512,15 @@ def main(argv: list[str] | None = None) -> int:
         changed = git_changed(root, a.changed)
         if changed is None:
             print("arch_check: git 不可用，改为全量检查", file=sys.stderr)
-    findings = checker.run(changed, a.explain)
+    try:
+        if not a.explain:
+            uml_guard.prepare(checker, a)
+            if a.design or a.lock_design or a.revise_design or a.impact:
+                return 0
+        findings = checker.run(changed, a.explain)
+    except (OSError, ValueError, SyntaxError) as exc:
+        print(f"error[UML] {exc}")
+        return 1
     if a.explain:
         for x in findings:
             print(x)
@@ -503,6 +531,14 @@ def main(argv: list[str] | None = None) -> int:
     if plan_error:
         print(plan_error)
     errors = sum(x.level == "error" for x in findings) + bool(plan_error)
+    if a.review and not errors:
+        try:
+            problem = uml_review.check(checker, LANG_BY_EXT)
+        except (ValueError, OSError) as exc:
+            problem = str(exc)
+        if problem:
+            print(f"error[Review] {problem}")
+            return 1
     warns = sum(x.level == "warn" for x in findings)
     print(f"\narch_check: {errors} 个错误，{warns} 个警告" if errors or warns else "arch_check: 通过 ✓")
     return 1 if errors else 0

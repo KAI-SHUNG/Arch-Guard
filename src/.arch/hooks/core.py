@@ -13,6 +13,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".arch"))
 from arch_config import compile_globs, load, matches_any
+from arch_check import Checker, LANG_BY_EXT
+import uml_guard
+import uml_review
 
 CHECK = ["python", ".arch/arch_check.py"]
 TEST = re.compile(r"(^|/)tests?/|_test\.go$|(^|/)test_[^/]*\.py$|_test\.py$|\.(test|spec)\.[jt]sx?$|(^|/)tests\.rs$")
@@ -46,8 +49,11 @@ def protected(rel, cfg):
 
 def protect(paths, cwd):
     try:
-        cfg = config()
+        policy = load(ROOT / ".arch")
+        cfg = policy["protection"]
+        checker = Checker(ROOT, policy)
     except (OSError, ValueError):
+        checker = None
         # Keep default path protection. Stop reports the configuration error.
         cfg = {"allow_protected_changes": False, "committed_tests": True, "additional_paths": []}
     for path in paths:
@@ -57,6 +63,11 @@ def protect(paths, cwd):
             continue
         if protected(rel, cfg):
             return f"{rel} 是受保护的配置或已提交的测试。请先说明修改理由，交由维护者确认。"
+        try:
+            if checker and (reason := uml_guard.edit_guard(checker, rel)):
+                return reason
+        except (OSError, ValueError) as exc:
+            return f"无法核对设计锁 {exc}"
     return ""
 
 
@@ -110,6 +121,8 @@ def gate(cfg):
         problem = run(command, remaining)
         if problem:
             problems.append(problem)
+    if not problems and (ROOT / "architecture").is_dir():
+        return uml_review.check(Checker(ROOT, load(ROOT / ".arch")), LANG_BY_EXT)
     return "\n\n".join(problems)
 
 
@@ -118,10 +131,9 @@ def stop(host, session, continuing):
     count = int(path.read_text(encoding="utf-8")) if continuing and path.exists() else 0
     try:
         cfg = config()
-    except (OSError, ValueError) as exc:
-        problem, limit = f"无法读取项目配置：{exc}", 1
-    else:
         problem, limit = gate(cfg), cfg["max_retries"]
+    except (OSError, ValueError) as exc:
+        problem, limit = f"无法执行项目检查：{exc}", 1
     if not problem or count >= limit:
         path.unlink(missing_ok=True)
         return ""

@@ -9,6 +9,9 @@ modules = ""
 apps = ""
 web = ""
 
+[uml]
+required = false
+
 # 预设扩展通用布局。config.toml 的 [project] 可覆盖目录。
 [profiles.generic]
 [profiles.rust]

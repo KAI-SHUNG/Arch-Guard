@@ -4,6 +4,8 @@ import core
 
 def dispatch(data):
     event = data["hook_event_name"]
+    if event == "SubagentStop":
+        core.uml_review.receive(core.ROOT, data.get("agent_id"), data.get("last_assistant_message"))
     session = data.get("session_id", "default")
     if event == "PreToolUse":
         args = data["tool_input"]

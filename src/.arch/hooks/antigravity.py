@@ -18,6 +18,9 @@ def paths(args):
 def dispatch(data):
     event = data["hookEventName"]
     session = data.get("conversationId", "default")
+    child = data.get("rootConversationId") and data["rootConversationId"] != session
+    if child and event == "PostToolUse" and not data.get("error") and data["toolCall"]["name"] == "send_message":
+        core.uml_review.receive(core.ROOT, session, data["toolCall"]["args"].get("Message"))
     if event == "PreToolUse":
         reason = core.protect(paths(data["toolCall"]["args"]), data.get("cwd"))
         if reason:
@@ -26,7 +29,7 @@ def dispatch(data):
         message = core.feedback("antigravity", session)
         if message:
             return {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
-    if event == "Stop" and data.get("terminationReason") == "NO_TOOL_CALL":
+    if event == "Stop" and not child and data.get("terminationReason") == "NO_TOOL_CALL":
         reason = core.stop("antigravity", session, data.get("continuationActive"))
         if reason:
             return {"decision": "continue", "reason": reason}

@@ -115,12 +115,13 @@ def register_hooks(agent, settings, old_command):
         raise ValueError(f"{agent} 的钩子配置应为对象")
     events = [("PreToolUse", matcher, 10), ("PreInvocation" if ag else "PostToolUse", matcher, 20),
               ("Stop", "", 600)]
+    events.append(("PostToolUse", "^send_message$", 10) if ag else ("SubagentStop", "", 10))
     for event, pattern, timeout in events:
         groups = hooks.setdefault(event, [])
         if not isinstance(groups, list):
             raise ValueError(f"{agent} 的 {event} 配置应为数组")
         command = {"type": "command", "command": cmd, "timeout": timeout}
-        if ag and event != "PreToolUse":
+        if ag and event in ("PreInvocation", "Stop"):
             entry = command
         else:
             entry = {"hooks": [command]}
@@ -194,7 +195,7 @@ class Installer:
         if encode_json(data) != before:
             self.plan(config, encode_json(data))
 
-    def project_config(self, language):
+    def project_config(self, language, uml):
         defaults = (SOURCE / ".arch/defaults.toml").read_text(encoding="utf-8")
         rel = ".arch/config.toml"
         if self.path(rel).exists():
@@ -207,7 +208,11 @@ class Installer:
             if old or gate:
                 content += render_changes(*legacy_changes(old, gate, defaults))
                 print("已读取旧设置。旧文件保留作备份，安装后只读取 config.toml 与 defaults.toml。")
-            self.plan(rel, content)
+        if uml and not arch_config.resolve(defaults, content)["uml"]["required"]:
+            if "uml" in tomllib.loads(content.lstrip("\ufeff")):
+                raise ValueError("请在现有 config.toml 中设置 [uml] required = true")
+            content += "\n[uml]\nrequired = true\n"
+        self.plan(rel, content)
         try:
             policy = arch_config.resolve(defaults, content)
         except (ValueError, KeyError, TypeError) as exc:
@@ -215,15 +220,16 @@ class Installer:
         if language and policy["project"]["language"] != language:
             raise ValueError(f"{rel} 已存在。切换语言请直接修改 [project] 的 language。")
 
-    def prepare(self, requested, language):
+    def prepare(self, requested, language, uml=False):
         enabled = set(self.previous.get("agents", []))
         enabled.update(requested or (() if enabled else AGENTS))
         if not enabled.issubset(AGENTS):
             raise ValueError("manifest 包含未知客户端")
         self.plan("AGENTS.md", agent_instructions(self.read("AGENTS.md")))
-        self.project_config(language)
+        self.project_config(language, uml)
         for name in ("defaults.toml", "arch_config.py", "arch_check.py", "task_plan.py", "metrics.py",
-                     "ARCHITECTURE.md", ".gitignore", "hooks/core.py"):
+                     "uml.py", "uml_guard.py", "uml_types.py", "uml_review.py",
+                     "ARCHITECTURE.md", "UML.md", ".gitignore", "hooks/core.py"):
             self.manage(".arch/" + name)
         if enabled & {"codex", "antigravity"}:
             self.manage(".agents/" + SKILL, SKILL)
@@ -232,7 +238,7 @@ class Installer:
         for agent in sorted(enabled):
             self.add_agent(agent)
         self.plan(MANIFEST, encode_json({
-            "format": 1, "version": "0.2.0", "agents": sorted(enabled),
+            "format": 1, "version": "0.3.0", "agents": sorted(enabled),
             "managed": self.managed,
             "commands": {a: hook_command(a) for a in sorted(enabled)},
         }))
@@ -250,6 +256,7 @@ def main():
     parser.add_argument("action", choices=["init", "upgrade"])
     parser.add_argument("target", nargs="?", type=Path, default=Path.cwd())
     parser.add_argument("--agent", action="append", choices=AGENTS, help="repeat to select multiple clients")
+    parser.add_argument("--uml", action="store_true", help="要求业务代码先有四种 UML 设计")
     try:
         defaults = tomllib.loads((SOURCE / ".arch/defaults.toml").read_text(encoding="utf-8"))
         parser.add_argument("--language", choices=list(defaults["profiles"]), help="初始目录布局，默认 generic")
@@ -257,7 +264,7 @@ def main():
         install = Installer(args.target)
         if args.action == "upgrade" and not install.previous:
             parser.error("目标还没有安装 Arch-Guard，请先执行 init")
-        install.prepare(args.agent, args.language)
+        install.prepare(args.agent, args.language, args.uml)
         install.apply()
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         parser.error(str(exc))

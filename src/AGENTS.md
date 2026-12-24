@@ -2,6 +2,14 @@
 
 **每项请求开始前通读 `.arch/ARCHITECTURE.md`，包括修 Bug、微调和只读评审。** 核对 `.arch/config.toml` 的项目覆盖项和 `[gate].commands`。只读任务无需开发流程。新增功能或跨层修改使用 `implement-feature` 技能。
 
+## UML 项目先设计，再按图实现
+
+当 `.arch/config.toml` 中 `[uml] required = true` 或已有 `architecture/components.puml` 时，**AI 负责创建和维护 UML**。接到需求就读 `.arch/UML.md`，在写业务代码或测试前执行以下判断。
+
+1. **新项目或新增能力**。根据原始需求先设计用例、组件、类和时序。确定每个模块目录、类文件和公开签名，包含成功与拒绝分支。运行 `python .arch/arch_check.py --design` 核对设计，说明本轮范围并运行 `python .arch/arch_check.py --lock-design`，然后按下文拆任务、执行 TDD。
+2. **已有项目**。用 `--impact <标识或路径>` 找相关图。实现修错、内部重构、补测试沿用已锁定的设计。变更涉及模块、类位置、公开契约、用例或交互时，只更新受影响的图。先说明原因和影响，得到维护者对设计变更的明确确认后才可用 `--revise-design`，修改并重新校验锁定。禁止为了通过检查追改 UML 或编辑 `.arch/.state/`。
+3. **交付**。实现和测试完成后运行 `python .arch/arch_check.py --review`。如缺审查，按返回指令派发独立只读子智能体，等待结果，修复后重新验收。不能派发、证据不足或重试耗尽时如实报告未通过。只读审查者按 `.arch/UML.md` 回传结果，不执行派发流程。
+
 ## 强制开发流程
 
 1. **功能原子化**。每个任务只交付一个可独立验收的行为。读模块公开面、端口和装配，明确归属、改动范围和验收条件。一个行为可以跨层，建文件、加字段等步骤留在任务内。用 `FeatureCreateItem`、`TaskResetFailures`、`FixSyncCursor` 等描述性名称，禁止单字母编号。
