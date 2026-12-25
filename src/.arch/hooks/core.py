@@ -96,6 +96,34 @@ def feedback(host: str, session: str) -> str:
     return f"请按 .arch/ARCHITECTURE.md 修复以下架构违规：\n{issue}"
 
 
+def _dirty_paths() -> list[str] | None:
+    """Return all modified/untracked relative paths, or None if not a git repo."""
+    raw = _git("status", "--porcelain", "-z", "--untracked-files=all")
+    if raw is None:
+        return None
+    out, entries, i = [], raw.split(b"\0"), 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        status = entry[:2]
+        out.append(os.fsdecode(entry[3:]))
+        if b"R" in status or b"C" in status:
+            if i < len(entries) and entries[i]:
+                out.append(os.fsdecode(entries[i]))
+            i += 1
+    return out
+
+
+def _has_rust_sources() -> bool:
+    for d, dirs, fs in os.walk(ROOT):
+        dirs[:] = [x for x in dirs if x not in arch_check.EXCLUDE_DIRS]
+        if any(f.endswith(".rs") for f in fs):
+            return True
+    return False
+
+
 def gate(cfg: dict) -> str:
     problems = []
     diff = _git("diff", "--no-renames", "--relative", "--name-only", "-z", "HEAD", "--", ".")
@@ -104,6 +132,34 @@ def gate(cfg: dict) -> str:
         blocked = [p for p in touched if _is_protected(p, cfg["protection"])]
         if blocked:
             problems.append("相对 HEAD 有受保护改动，请核对并交由维护者审核：" + ", ".join(blocked))
+
+    dirty = _dirty_paths()
+    if dirty is not None:
+        if not dirty and not problems:
+            return ""
+        code_changed = any(p.endswith(".rs") or p.endswith("Cargo.toml") for p in dirty)
+        diagram_changed = uml.DIAGRAM in dirty
+        if not code_changed and not diagram_changed:
+            return "\n\n".join(problems)
+        if diagram_changed and not code_changed:
+            file = uml.diagram_path(ROOT)
+            locked = uml.baseline(ROOT, file)
+            if locked and locked != uml.EDITING and (not file or locked != uml.digest(file)):
+                problems.append(f"已锁定的 {uml.DIAGRAM} 被修改或删除，请恢复或确认后执行 --revise-design。")
+            elif file:
+                if err := _run([*CHECK, "--design"], min(cfg["gate"]["timeout"], 30)):
+                    problems.append(err)
+            return "\n\n".join(problems)
+    elif not _has_rust_sources():
+        file = uml.diagram_path(ROOT)
+        locked = uml.baseline(ROOT, file)
+        if locked and locked != uml.EDITING and (not file or locked != uml.digest(file)):
+            problems.append(f"已锁定的 {uml.DIAGRAM} 被修改或删除，请恢复或确认后执行 --revise-design。")
+        elif file:
+            if err := _run([*CHECK, "--design"], min(cfg["gate"]["timeout"], 30)):
+                problems.append(err)
+        return "\n\n".join(problems)
+
     end = time.monotonic() + cfg["gate"]["timeout"]
     for cmd in [CHECK, *cfg["gate"]["commands"]]:
         remaining = end - time.monotonic()

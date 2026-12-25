@@ -169,3 +169,46 @@ class ComponentUml(ProjectCase):
         self.git("commit", "-qm", "base")
         self.assertEqual(self.guard("architecture/components.mmd"), "deny")
         self.assertEqual(self.check().returncode, 0)
+
+    def test_design_phase_planned_modules_and_readonly_discussion_do_not_block_stop(self):
+        self.git("init")
+        self.cli("init", "--agent", "antigravity", "--agent", "codex", "--uml")
+        self.write(".arch/config.toml", '[uml]\nrequired = true\n[gate]\ncommands = [["python", "-c", "import sys; sys.exit(1)"]]\n')
+        # 5 modules planned in diagram, 0 Rust files written yet.
+        self.diagram(DIAGRAM)
+        self.assertEqual(self.check("--lock-design").returncode, 0)
+        # Full check must pass even when planned modules have no source code yet.
+        res = self.check()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        # Design-only Stop does NOT run failing cargo/gate commands or block discussion.
+        self.assertEqual(self.hook("antigravity", "Stop", {"terminationReason": "NO_TOOL_CALL"}), {})
+        self.assertEqual(self.hook("codex", "Stop", {}), {})
+
+        # Commit baseline; read-only discussion (clean tree) must pass Stop cleanly.
+        self.git("add", ".")
+        self.git("commit", "-qm", "design")
+        self.assertEqual(self.hook("antigravity", "Stop", {"terminationReason": "NO_TOOL_CALL"}), {})
+
+        # Writing a pure design doc (.md) does not trigger code gate.
+        self.write("docs/review.md", "# 架构评审记录\n")
+        self.assertEqual(self.hook("codex", "Stop", {}), {})
+
+        # Revising diagram during discussion validates --design without demanding immediate lock.
+        self.assertEqual(self.check("--revise-design").returncode, 0)
+        self.diagram(DIAGRAM + "\n%% updated note")
+        self.assertEqual(self.hook("codex", "Stop", {}), {})
+        self.assertEqual(self.check("--lock-design").returncode, 0)
+
+        # Sneaky edit or deletion of locked diagram without --revise-design IS caught by Stop.
+        self.diagram(DIAGRAM + "\n%% sneaky")
+        self.assertIn("已锁定", self.hook("codex", "Stop", {})["reason"])
+        (self.root / "architecture/components.mmd").unlink()
+        self.assertIn("已锁定", self.hook("codex", "Stop", {})["reason"])
+        self.diagram(DIAGRAM + "\n%% updated note")
+        self.assertEqual(self.check().returncode, 0)
+
+        # Incremental implementation: implementing only 1 of 5 planned modules passes full check!
+        self.write("modules/auth/Cargo.toml", '[package]\nname = "auth"\nversion = "0.1.0"\n')
+        self.write("modules/auth/src/lib.rs", "pub struct AuthSvc;\n")
+        res = self.check()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

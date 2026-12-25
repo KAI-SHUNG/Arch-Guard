@@ -412,9 +412,6 @@ class Checker:
         if design:
             for mod in sorted(seen_modules - design.business_modules):
                 findings.append(Finding("Diagram.Component", mod, 1, f"业务模块 {mod} 未在 {uml.DIAGRAM} 中声明"))
-            if changed is None and explain is None:
-                for mod in sorted(design.business_modules - seen_modules):
-                    findings.append(Finding("Diagram.Component", mod, 1, f"{uml.DIAGRAM} 声明的模块没有业务源码"))
         elif self.cfg["uml"]["required"] and seen_modules and not explain:
             findings.append(Finding("Diagram.Component", sorted(seen_modules)[0], 1,
                                     f"已启用架构图，请先创建并锁定 {uml.DIAGRAM}"))
