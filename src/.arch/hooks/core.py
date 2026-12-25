@@ -1,4 +1,4 @@
-"""Shared policy for the three host protocols. All paths are project-relative."""
+"""Shared hook policy for Antigravity, Codex and Claude Code."""
 from __future__ import annotations
 
 import hashlib
@@ -12,87 +12,80 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".arch"))
-from arch_config import compile_globs, load, matches_any
-from arch_check import Checker, LANG_BY_EXT
-import uml_guard
-import uml_review
+import arch_check
+import uml
 
 CHECK = ["python", ".arch/arch_check.py"]
-TEST = re.compile(r"(^|/)tests?/|_test\.go$|(^|/)test_[^/]*\.py$|_test\.py$|\.(test|spec)\.[jt]sx?$|(^|/)tests\.rs$")
-PROTECTED = re.compile(
+TEST_RE = re.compile(r"(^|/)tests(/|\.rs$)|_test\.rs$")
+PROTECTED_RE = re.compile(
     r"^(\.arch/|\.github/|\.gitlab-ci\.yml$|\.agents/hooks\.json$|\.codex/hooks\.json$|"
     r"\.claude/settings\.json$|\.(?:agents|claude)/skills/implement-feature/)|"
-    r"(^|/)((AGENTS|CLAUDE|GEMINI)\.md|CODEOWNERS|Makefile|justfile|\.?clippy\.toml|"
-    r"\.golangci\.ya?ml|\.importlinter|\.clang-tidy|\.?ruff\.toml|\.dependency-cruiser\.c?js|"
-    r"eslint\.config\.\w+|\.eslintrc(\.\w+)?)$", re.IGNORECASE)
+    r"(^|/)((AGENTS|CLAUDE|GEMINI)\.md|CODEOWNERS|Makefile|justfile|\.?clippy\.toml|deny\.toml)$",
+    re.IGNORECASE,
+)
 
 
-def config():
-    policy = load(ROOT / ".arch")
-    return {**policy["gate"], **policy["protection"]}
-
-
-def git(*args):
+def _git(*args: str) -> bytes | None:
     try:
-        result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, timeout=5)
+        r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return result.stdout if result.returncode == 0 else None
+    return r.stdout if r.returncode == 0 else None
 
 
-def protected(rel, cfg):
-    if PROTECTED.search(rel) or matches_any(compile_globs(cfg["additional_paths"]), rel):
-        return not cfg["allow_protected_changes"]
-    return bool(cfg["committed_tests"] and TEST.search(rel)
-                and git("cat-file", "-e", "HEAD:./" + rel) is not None)
+def _is_protected(rel: str, prot: dict) -> bool:
+    extra = arch_check.compile_globs(prot["additional_paths"])
+    if PROTECTED_RE.search(rel) or arch_check.matches_any(extra, rel):
+        return not prot["allow_protected_changes"]
+    return bool(prot["committed_tests"] and TEST_RE.search(rel)
+                and _git("cat-file", "-e", "HEAD:./" + rel) is not None)
 
 
-def protect(paths, cwd):
+def protect(paths, cwd) -> str:
     try:
-        policy = load(ROOT / ".arch")
-        cfg = policy["protection"]
-        checker = Checker(ROOT, policy)
+        cfg = arch_check.load_config(ROOT / ".arch")
+        prot, uml_req = cfg["protection"], cfg["uml"]["required"]
     except (OSError, ValueError):
-        checker = None
-        # Keep default path protection. Stop reports the configuration error.
-        cfg = {"allow_protected_changes": False, "committed_tests": True, "additional_paths": []}
-    for path in paths:
+        prot = {"allow_protected_changes": False, "committed_tests": True, "additional_paths": []}
+        uml_req = False
+    for raw in paths:
         try:
-            rel = (Path(cwd or ROOT) / path).resolve().relative_to(ROOT).as_posix()
+            rel = (Path(cwd or ROOT) / raw).resolve().relative_to(ROOT).as_posix()
         except (ValueError, OSError):
             continue
-        if protected(rel, cfg):
-            return f"{rel} 是受保护的配置或已提交的测试。请先说明修改理由，交由维护者确认。"
+        if _is_protected(rel, prot):
+            return f"{rel} 是受保护的配置或已提交测试。请先说明理由并交由维护者确认。"
         try:
-            if checker and (reason := uml_guard.edit_guard(checker, rel)):
+            is_biz = bool((arch_check.classify(rel) or (None, None))[1])
+            if reason := uml.edit_guard(ROOT, rel, uml_req, is_biz):
                 return reason
         except (OSError, ValueError) as exc:
-            return f"无法核对设计锁 {exc}"
+            return f"无法核对设计锁：{exc}"
     return ""
 
 
-def run(cmd, timeout):
+def _run(cmd: list[str], timeout: float) -> str:
     args = [sys.executable, "-X", "utf8", *cmd[1:]] if cmd[0] in ("python", "python3") else cmd
     try:
-        result = subprocess.run(args, cwd=ROOT, capture_output=True, timeout=timeout,
-                                encoding="utf-8", errors="replace")
+        r = subprocess.run(args, cwd=ROOT, capture_output=True, timeout=timeout,
+                           encoding="utf-8", errors="replace")
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"{cmd[0]} 无法执行：{exc}"
-    if result.returncode:
-        return f"$ {' '.join(cmd)} (exit {result.returncode})\n{(result.stdout + result.stderr)[-2500:]}"
+    if r.returncode:
+        return f"$ {' '.join(cmd)} (exit {r.returncode})\n{(r.stdout + r.stderr)[-2500:]}"
     return ""
 
 
-def state_path(host, session, name):
+def _state_path(host: str, session: str, name: str) -> Path:
     state = ROOT / ".arch/.state"
     state.mkdir(exist_ok=True)
     key = hashlib.sha256(str(session).encode()).hexdigest()[:20]
     return state / f"{host}-{key}-{name}"
 
 
-def feedback(host, session):
-    issue = run([*CHECK, "--changed", "HEAD"], 15)
-    path = state_path(host, session, "feedback")
+def feedback(host: str, session: str) -> str:
+    issue = _run([*CHECK, "--changed", "HEAD"], 15)
+    path = _state_path(host, session, "feedback")
     if not issue:
         path.unlink(missing_ok=True)
         return ""
@@ -100,49 +93,43 @@ def feedback(host, session):
     if path.exists() and path.read_text(encoding="utf-8") == digest:
         return ""
     path.write_text(digest, encoding="utf-8")
-    return f"请按 .arch/ARCHITECTURE.md 核查以下检查结果。\n{issue}"
+    return f"请按 .arch/ARCHITECTURE.md 修复以下架构违规：\n{issue}"
 
 
-def gate(cfg):
-    # An empty diff still requires a full gate. Include both sides of renames.
-    diff = git("diff", "--no-renames", "--relative", "--name-only", "-z", "HEAD", "--", ".")
+def gate(cfg: dict) -> str:
     problems = []
+    diff = _git("diff", "--no-renames", "--relative", "--name-only", "-z", "HEAD", "--", ".")
     if diff:
         touched = [os.fsdecode(p) for p in diff.split(b"\0") if p]
-        blocked = [p for p in touched if protected(p, cfg)]
+        blocked = [p for p in touched if _is_protected(p, cfg["protection"])]
         if blocked:
-            problems.append("相对 HEAD 有受保护的改动，请核对来源并交由维护者审核：" + ", ".join(blocked))
-    end = time.monotonic() + cfg["timeout"]
-    for command in [CHECK, *cfg["commands"]]:
+            problems.append("相对 HEAD 有受保护改动，请核对并交由维护者审核：" + ", ".join(blocked))
+    end = time.monotonic() + cfg["gate"]["timeout"]
+    for cmd in [CHECK, *cfg["gate"]["commands"]]:
         remaining = end - time.monotonic()
         if remaining <= 0:
-            problems.append("门禁总时限已到，部分命令未执行")
+            problems.append("门禁超时，部分命令未执行")
             break
-        problem = run(command, remaining)
-        if problem:
-            problems.append(problem)
-    if not problems and (ROOT / "architecture").is_dir():
-        return uml_review.check(Checker(ROOT, load(ROOT / ".arch")), LANG_BY_EXT)
+        if err := _run(cmd, remaining):
+            problems.append(err)
     return "\n\n".join(problems)
 
 
-def stop(host, session, continuing):
-    path = state_path(host, session, "stop")
+def stop(host: str, session: str, continuing: bool) -> str:
+    path = _state_path(host, session, "stop")
     count = int(path.read_text(encoding="utf-8")) if continuing and path.exists() else 0
     try:
-        cfg = config()
-        problem, limit = gate(cfg), cfg["max_retries"]
+        cfg = arch_check.load_config(ROOT / ".arch")
+        problem, limit = gate(cfg), cfg["gate"]["max_retries"]
     except (OSError, ValueError) as exc:
         problem, limit = f"无法执行项目检查：{exc}", 1
     if not problem or count >= limit:
         path.unlink(missing_ok=True)
         return ""
     path.write_text(str(count + 1), encoding="utf-8")
-    return (f"[Arch-Guard {count + 1}/{limit}] 检查未通过。请修复本任务的问题或如实报告阻塞。"
-            f"保留他人原有改动。\n{problem}")
+    return f"[Arch-Guard {count + 1}/{limit}] 检查未通过，请修复后重试或如实报告阻塞：\n{problem}"
 
 
-def serve(dispatch):
+def serve(dispatch) -> None:
     payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
-    reply = dispatch(payload)
-    print(json.dumps(reply))
+    print(json.dumps(dispatch(payload)))

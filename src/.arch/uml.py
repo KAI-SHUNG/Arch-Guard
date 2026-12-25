@@ -1,193 +1,238 @@
-"""Read a deliberately small PlantUML subset. Never execute PlantUML or includes."""
-from dataclasses import dataclass, field
-from graphlib import CycleError, TopologicalSorter
-from pathlib import PurePosixPath
+"""Logical package/component Mermaid parser, validator and local design lock.
+
+Checks architecture/components.mmd (Mermaid flowchart subset):
+- `subgraph ID["逻辑层名"] ... end` groups flat physical crates into logical layers/subsystems
+- `CompID["modules/xxx"]` binds a component to a physical crate directory
+- `A --> B` / `A -->|说明| B` / `A -.-> B` declares allowed dependencies, acyclic at both levels
+"""
+from __future__ import annotations
+
+import hashlib
+import json
 import re
+import subprocess
+from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
+
+DIAGRAM = "architecture/components.mmd"
+LOCK = ".arch/.state/design"
+EDITING = "editing"
 
 ID = r"[A-Za-z_]\w*"
-MEMBER = re.compile(r"([+-])(" + ID + r")(\(.*\))?\s*:\s*(.+)")
+HEADER_RE = re.compile(r"^(?:flowchart|graph)\s+(?:TD|TB|LR|RL|BT)$")
+SUBGRAPH_RE = re.compile(rf'^subgraph\s+({ID})(?:\s*\[\s*"?([^"\]]+)"?\s*\])?$')
+NODE_RE = re.compile(rf'^({ID})\s*(?:\[\s*"?([^"\]]+)"?\s*\]|\(\s*"?([^")]+)"?\s*\))$')
+ARROW_RE = re.compile(
+    rf"^({ID})\s*(?:(?:-->|-\.->|==>)(?:\s*\|[^|]+\|)?|--\s*[^->]+\s*-->|-\.\s*[^->.]+\s*\.->)\s*({ID})$"
+)
 
 
-@dataclass
-class Class:
-    name: str
-    kind: str
-    file: str
-    module: str
-    members: dict = field(default_factory=dict)
-
-
-def location(path):
-    if (not path or path.startswith("/") or "\\" in path or ":" in path or
-            any(part in ("", ".", "..") for part in path.split("/"))):
-        raise ValueError(f"需要项目相对路径 {path}")
+def _clean_path(path: str) -> str:
+    path = path.strip().rstrip("/")
+    if (not path or path.startswith("/") or "\\" in path or ":" in path
+            or any(part in ("", ".", "..") for part in path.split("/"))):
+        raise ValueError(f"需要项目相对路径：{path!r}")
     return path
 
 
-def lines(file):
-    raw = file.read_text(encoding="utf-8-sig").strip().splitlines()
-    if len(raw) < 2 or raw[0].strip() != "@startuml" or raw[-1].strip() != "@enduml":
-        raise ValueError(f"{file} 需要 @startuml 和 @enduml")
-    for n, line in enumerate(raw[1:-1], 2):
-        line = line.strip()
-        if line and (not line.startswith("'") or line.startswith("' @")):
-            yield n, line
+def _read_lines(file: Path):
+    raw = file.read_text(encoding="utf-8-sig").splitlines()
+    items = []
+    for n, line in enumerate(raw, 1):
+        s = line.strip()
+        if not s or s.startswith("%%"):
+            continue
+        if s.startswith("```"):
+            raise ValueError(f"{DIAGRAM}:{n} 请直接写 Mermaid 内容，不要包含 Markdown 代码围栏")
+        items.append((n, s))
+    if not items or not HEADER_RE.match(items[0][1]):
+        raise ValueError(f"{DIAGRAM} 首行需要 Mermaid 图声明，例如 flowchart TD 或 flowchart LR")
+    yield from items[1:]
 
 
 class Design:
-    def __init__(self, checker, files):
-        self.modules = {}     # logical ID -> classifier module path
-        self.classes = {}
-        self.actors = set()
-        self.cases = set()
-        self.dependencies = set()
-        self.relations = []
-        self.sequences = {}
-        self.origins = {}
-        links = []
-        for file in files:
-            rel = file.relative_to(checker.root).as_posix()
-            kind = file.stem
-            if file.parent.name == "sequences":
-                if kind in self.sequences:
-                    raise ValueError(f"{rel} 用例时序图重复 {kind}")
-                self.sequences[kind] = (rel, list(lines(file)))
-                continue
-            if kind not in ("components", "classes", "usecases"):
-                raise ValueError(f"无法识别的 UML 文件 {rel}")
-            path, current = "", None
-            for n, line in lines(file):
-                where = f"{rel}:{n}"
-                if current:
-                    if line == "}":
-                        current = None
-                    elif m := MEMBER.fullmatch(line):
-                        if m[2] in current.members:
-                            raise ValueError(f"{where} 成员重复 {m[2]}")
-                        current.members[m[2]] = line
-                    else:
-                        raise ValueError(f"{where} 成员格式应为 +name: Type 或 +method(a: T): R，收到 {line}")
-                    continue
-                if kind == "components" and (m := re.fullmatch(rf'component "([^"]+)" as ({ID})', line)):
-                    self.register(m[2], rel)
-                    if m[1] in self.modules.values():
-                        raise ValueError(f"{where} 组件位置重复 {m[1]}")
-                    self.modules[m[2]] = location(m[1])
-                elif kind == "classes" and line.startswith("' @file "):
-                    path = location(line[8:].strip())
-                elif kind == "classes" and (m := re.fullmatch(
-                        rf'(class|interface|enum) (?:"({ID})" as )?({ID})(\s*\{{)?', line)):
-                    self.register(m[3], rel)
-                    module = (checker.classify(path) or (None, None))[1]
-                    if not module or not PurePosixPath(path).suffix:
-                        raise ValueError(f"{where} 需要可归类的 ' @file 路径，收到 {path!r}")
-                    cls = Class(m[2] or m[3], m[1], path, module)
-                    self.classes[m[3]] = cls
-                    if m[4]:
-                        current = cls
-                elif kind == "usecases" and (m := re.fullmatch(rf'(actor|usecase) (?:"[^"]+" as )?({ID})', line)):
-                    self.register(m[2], rel)
-                    (self.cases if m[1] == "usecase" else self.actors).add(m[2])
-                elif m := re.fullmatch(rf"({ID})\s*(\.\.\|>|\.\.>|-->)\s*({ID})(?:\s*:.+)?", line):
-                    links.append((kind, *m.groups(), where))
-                else:
-                    raise ValueError(f"{where} 不支持的 UML 语句 {line}")
-            if current:
-                raise ValueError(f"{rel} 类 {current.name} 缺少右花括号")
-        self.validate(links)
+    def __init__(self, file: Path):
+        self.components: dict[str, str] = {}   # CompID -> physical crate path
+        self.packages: dict[str, str] = {}     # PkgID -> logical layer/package label
+        self.parent: dict[str, str] = {}       # CompID -> PkgID
+        self.by_path: dict[str, str] = {}      # physical crate path -> CompID
+        self.dependencies: set[tuple[str, str]] = set()
+        self._parse(file)
 
-    def register(self, key, rel):
-        if key in self.origins:
-            raise ValueError(f"{rel} 重复标识 {key}，也见 {self.origins[key]}")
-        self.origins[key] = rel
+    def _parse(self, file: Path) -> None:
+        seen: set[str] = set()
+        links: list[tuple[str, str, int]] = []
+        pkg: str | None = None
 
-    def validate(self, links):
-        if not self.modules or not self.classes or not self.cases:
-            raise ValueError("请补齐 architecture/components.puml、classes.puml、usecases.puml 和 sequences/<用例ID>.puml")
-        self.by_path = {path: key for key, path in self.modules.items()}
-        positions = set()
-        for cls in self.classes.values():
-            if cls.module not in self.by_path:
-                raise ValueError(f"{cls.file} 的模块 {cls.module} 未在组件图中声明")
-            if (cls.file, cls.name) in positions:
-                raise ValueError(f"{cls.file} 重复的类 {cls.name}")
-            positions.add((cls.file, cls.name))
-        covered = set()
-        graph = TopologicalSorter()
-        for kind, a, arrow, b, where in links:
-            if kind == "components" and a in self.modules and b in self.modules and arrow != "..|>":
-                graph.add(a, b)
-                self.dependencies.add((a, b))
-            elif kind == "classes" and a in self.classes and b in self.classes:
-                if arrow == "..|>" and self.classes[b].kind != "interface":
-                    raise ValueError(f"{where} {b} 不是接口")
-                self.relations.append((a, arrow, b))
-            elif kind == "usecases" and a in self.actors and b in self.cases and arrow != "..|>":
-                covered.add(b)
+        def reg(ident: str, line: int) -> None:
+            if ident in seen:
+                raise ValueError(f"{DIAGRAM}:{line} 重复标识 {ident}")
+            seen.add(ident)
+
+        for n, line in _read_lines(file):
+            if line == "end":
+                if not pkg:
+                    raise ValueError(f"{DIAGRAM}:{n} 多余的 end")
+                pkg = None
+            elif line.startswith("subgraph "):
+                m = SUBGRAPH_RE.match(line)
+                if not m:
+                    raise ValueError(f'{DIAGRAM}:{n} subgraph 需带英文标识，例如 subgraph OrderLayer["订单编排层"]')
+                if pkg:
+                    raise ValueError(f"{DIAGRAM}:{n} 禁止 subgraph 嵌套")
+                reg(m[1], n)
+                pkg = m[1]
+                self.packages[pkg] = (m[2] or m[1]).strip()
+            elif m := ARROW_RE.match(line):
+                links.append((m[1], m[2], n))
+            elif m := NODE_RE.match(line):
+                reg(m[1], n)
+                path = _clean_path(m[2] or m[3])
+                if path in self.by_path:
+                    raise ValueError(f"{DIAGRAM}:{n} 组件路径重复：{path}")
+                self.components[m[1]] = path
+                self.by_path[path] = m[1]
+                if pkg:
+                    self.parent[m[1]] = pkg
             else:
-                raise ValueError(f"{where} 无效引用 {a} {arrow} {b}")
+                raise ValueError(f"{DIAGRAM}:{n} 不支持的 Mermaid 语句：{line}")
+
+        if pkg:
+            raise ValueError(f"{DIAGRAM} subgraph {pkg} 缺少 end")
+        if not self.components:
+            raise ValueError(f"{DIAGRAM} 至少需要声明一个组件节点")
+        if empty := self.packages.keys() - set(self.parent.values()):
+            raise ValueError(f"{DIAGRAM} 空包缺少组件：{sorted(empty)}")
+
+        raw_graph = TopologicalSorter()
+        pkg_graph = TopologicalSorter()
+        for src, dst, n in links:
+            if src not in seen or dst not in seen:
+                raise ValueError(f"{DIAGRAM}:{n} 引用了未声明的标识：{src} → {dst}")
+            if src == dst:
+                raise ValueError(f"{DIAGRAM}:{n} 禁止自依赖：{src}")
+            if self.parent.get(src) == dst or self.parent.get(dst) == src:
+                raise ValueError(f"{DIAGRAM}:{n} 组件不能与所属包建立依赖：{src} → {dst}")
+            raw_graph.add(src, dst)
+            self.dependencies.add((src, dst))
+            ps, pd = self.parent.get(src, src), self.parent.get(dst, dst)
+            if ps != pd:
+                pkg_graph.add(ps, pd)
         try:
-            graph.prepare()
+            raw_graph.prepare()
         except CycleError as exc:
-            raise ValueError("组件依赖环 " + " → ".join(exc.args[1])) from exc
-        for a, _, b in self.relations:
-            src, dst = (self.by_path[self.classes[x].module] for x in (a, b))
-            if src != dst and (src, dst) not in self.dependencies:
-                raise ValueError(f"{a} → {b} 缺少组件依赖 {src} → {dst}")
-        if missing := self.cases - covered:
-            raise ValueError(f"缺少参与者关联 {sorted(missing)}")
-        if missing := self.cases ^ self.sequences.keys():
-            raise ValueError(f"用例和时序图名称不一致 {sorted(missing)}")
-        self.participants = {case: self.flow(*value) for case, value in self.sequences.items()}
+            raise ValueError("组件依赖环：" + " → ".join(exc.args[1])) from exc
+        try:
+            pkg_graph.prepare()
+        except CycleError as exc:
+            names = [self.packages.get(x, x) for x in exc.args[1]]
+            raise ValueError("包级依赖环：" + " → ".join(names)) from exc
 
-    def flow(self, rel, rows):
-        people, blocks, calls = set(), [], 0
-        for n, line in rows:
-            where = f"{rel}:{n}"
-            if m := re.fullmatch(rf"(actor|participant) ({ID})", line):
-                if m[2] not in (self.actors if m[1] == "actor" else self.classes):
-                    raise ValueError(f"{where} 未声明 {m[2]}")
-                people.add(m[2])
-            elif m := re.fullmatch(rf"({ID})\s*(->|-->)\s*({ID})\s*:\s*(.+)", line):
-                a, arrow, b, message = m.groups()
-                for key in (a, b):
-                    if key not in self.actors and key not in self.classes:
-                        raise ValueError(f"{where} 未声明 {key}")
-                    people.add(key)
-                if arrow == "->":
-                    method = message.partition("(")[0].strip()
-                    member = self.classes[b].members.get(method, "") if b in self.classes else ""
-                    if "(" not in member or not re.fullmatch(rf"{ID}\(.*\)", message):
-                        raise ValueError(f"{where} 类图未声明调用 {b}.{message}")
-                    calls += 1
-            elif m := re.fullmatch(r"(alt|opt|loop|group|par) .+", line):
-                blocks.append(m[1])
-            elif line == "end" and blocks:
-                blocks.pop()
-            elif not (line.startswith("else") and blocks and blocks[-1] in ("alt", "par")):
-                raise ValueError(f"{where} 无效时序语句 {line}")
-        if blocks or not calls:
-            raise ValueError(f"{rel} 缺少 end 或方法调用")
-        return people
+    @property
+    def business_modules(self) -> set[str]:
+        return {p for p in self.components.values() if p.startswith("modules/")}
 
-    def impact(self, target):
-        keys = {target} & self.origins.keys()
-        keys.update(k for k, c in self.classes.items() if target in (c.file, c.name))
-        keys.update(k for k, v in self.origins.items() if target == v)
-        keys.update(k for k, (rel, _) in self.sequences.items() if rel == target)
-        if target in self.by_path:
-            keys.add(self.by_path[target])
-        if not keys:
-            raise ValueError(f"未找到设计元素 {target}")
-        refs = list(self.dependencies) + [(a, b) for a, _, b in self.relations]
-        refs += [(k, self.by_path[c.module]) for k, c in self.classes.items()]
-        refs += [(case, member) for case, members in self.participants.items() for member in members]
-        while more := {a for a, b in refs if b in keys} - keys:
-            keys.update(more)
-        for case in keys & self.cases:
-            keys.update(self.participants[case])
-        keys.update({self.by_path[self.classes[k].module] for k in keys & self.classes.keys()})
-        for key in sorted(keys):
-            source = self.classes[key].file if key in self.classes else self.modules.get(key, "")
-            scenario = self.sequences[key][0] if key in self.sequences else ""
-            print(f"{key}  {self.origins[key]}  {source or scenario}".rstrip())
+    def describe(self, path: str) -> str:
+        comp = self.by_path.get(path)
+        pkg = self.parent.get(comp) if comp else None
+        return f"{path}({self.packages[pkg]})" if pkg else path
+
+    def allows(self, src_path: str, dst_path: str) -> bool:
+        if src_path == dst_path:
+            return True
+        src = self.by_path.get(src_path)
+        dst = self.by_path.get(dst_path)
+        if not src or not dst:
+            return False
+        if (src, dst) in self.dependencies:
+            return True
+        ps, pd = self.parent.get(src), self.parent.get(dst)
+        if ps and (ps, dst) in self.dependencies:
+            return True
+        if pd and (src, pd) in self.dependencies:
+            return True
+        return bool(ps and pd and ps != pd and (ps, pd) in self.dependencies)
+
+
+def diagram_path(root: Path) -> Path | None:
+    path = root / DIAGRAM
+    if not path.is_file():
+        return None
+    if path.resolve() != path:
+        raise ValueError(f"{DIAGRAM} 不能使用符号链接")
+    return path
+
+
+def digest(file: Path) -> str:
+    return hashlib.sha256(file.read_bytes()).hexdigest()
+
+
+def baseline(root: Path, file: Path | None) -> str:
+    lock = root / LOCK
+    if lock.exists():
+        return json.loads(lock.read_text(encoding="ascii"))
+    if not (root / ".git").exists():
+        return ""
+    try:
+        tracked = subprocess.check_output(
+            ["git", "ls-tree", "--name-only", "HEAD", "--", DIAGRAM],
+            cwd=root, stderr=subprocess.DEVNULL, timeout=5,
+        ).strip()
+        if not tracked:
+            return ""
+        if not file:
+            return "deleted"
+        diff = subprocess.check_output(
+            ["git", "diff", "--name-only", "HEAD", "--", DIAGRAM],
+            cwd=root, stderr=subprocess.DEVNULL, timeout=5,
+        ).strip()
+        return "modified" if diff else digest(file)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def write_lock(root: Path, value: str) -> None:
+    path = root / LOCK
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value), encoding="ascii")
+
+
+def edit_guard(root: Path, rel: str, required: bool, is_business: bool) -> str:
+    is_diagram = rel == DIAGRAM
+    if not is_diagram and not is_business:
+        return ""
+    file = diagram_path(root)
+    locked = baseline(root, file)
+    if is_diagram:
+        if locked and locked != EDITING:
+            return f"{DIAGRAM} 已锁定。取得维护者确认后，先运行 python .arch/arch_check.py --revise-design。"
+        return ""
+    if file or locked or required:
+        if not file or locked != digest(file):
+            return f"请先维护 {DIAGRAM}，校验通过后运行 python .arch/arch_check.py --lock-design。"
+    return ""
+
+
+def prepare(root: Path, args, required: bool) -> Design | None:
+    if args.revise_design:
+        write_lock(root, EDITING)
+        print(f"设计已解锁，可编辑 {DIAGRAM}；完成后请重新 --lock-design。")
+        return None
+    file = diagram_path(root)
+    locked = baseline(root, file)
+    if not file and not (locked or args.design or args.lock_design):
+        return None
+    if not file:
+        raise ValueError(f"缺少 {DIAGRAM}，请先创建 Mermaid 包/部件图（见 .arch/UML.md）")
+    current = digest(file)
+    if locked and locked not in (EDITING, current) and not args.design:
+        raise ValueError(f"已锁定的 {DIAGRAM} 被修改。请恢复，或确认后执行 --revise-design 再 --lock-design。")
+    design = Design(file)
+    if args.lock_design:
+        write_lock(root, current)
+        print("Mermaid 包/部件图已锁定")
+    elif args.design:
+        print("Mermaid 包/部件图校验通过")
+    elif locked == EDITING:
+        raise ValueError(f"{DIAGRAM} 尚在编辑中，实施前请运行 --lock-design")
+    return design

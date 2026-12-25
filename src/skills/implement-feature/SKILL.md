@@ -1,20 +1,17 @@
 ---
 name: implement-feature
-description: 新增功能、创建模块或跨层修改时，用仓库约定检查设计、制定测试计划并验证交付。
+description: 在 Rust Workspace 中新增功能、创建业务模块或跨层修改时，按架构边界由内而外分步实现并验证。
 ---
 
-# 实现功能
+# 实现功能（Rust Workspace）
 
-先通读项目根目录的 `.arch/ARCHITECTURE.md`，按根目录 `AGENTS.md` 的执行流程工作。启用 UML 时先读 `.arch/UML.md`，由你在编码前补齐并锁定设计，已有设计用 `--impact` 核对影响范围。实现期间遵守锁定的文件位置、接口和时序。交付前用 `--review` 检验独立审查结果。
-按可独立验收的行为拆分，按依赖拓扑序选取就绪任务，逐行为执行 TDD。多行为清单、需求变更、微调和修 Bug 的处理见 `AGENTS.md`。只做当前任务涉及的层，每层验证通过后再继续。
+先读 `.arch/ARCHITECTURE.md` 与根目录 `AGENTS.md`。若启用架构图（`architecture/components.mmd`），先读 `.arch/UML.md` 并完成校验与 `--lock-design`。
 
-- 外部接口或事件格式变化时先写契约测试，更新 `protocol/`，校验契约并重新生成代码。
-- 领域层验证不变量和边界，再实现实体、规则与 `domain/ports`。用例层用内存 Fake 验证成功、拒绝、异常和事务回滚。
-- 设施层用集成测试验证适配器、映射和错误翻译。入口层验证请求与响应，装配后按需接入前端并跑端到端测试。
+## 执行顺序（只处理本次涉及的层）
 
-| 设计问题 | 交付时应提供的依据 |
-|---|---|
-| 谁拥有业务规则和数据？ | 目标模块、`domain/ports` 端口签名、`usecases/` 中的用例和涉及的文件 |
-| 哪些边界会变化？ | 契约变更、类型映射、跨模块调用方向 |
-| 如何证明功能正确？ | 当前行为及前置验收结果、改动前测试为何失败、通过和重构后的回归结果 |
-| 如何确认已有行为仍可用？ | 实际运行的检查和测试、失败或未验证项 |
+1. **规划**：确认归属 `modules/<biz>`、需要的 `domain` 端口 trait、跨模块调用（若需要，须先在 `components.mmd` 声明）及文件清单。
+2. **契约（如有外部接口变更）**：先更新 `crates/protocol`。
+3. **领域层（`domain`）**：先写不变量与边界单测（`#[cfg(test)]`），实现值对象、实体、错误与端口 trait；跑通单测与 `python .arch/arch_check.py --changed HEAD`。
+4. **用例层（`usecases`）**：用内存 Fake 实现端口，先写成功/拒绝/异常分支测试，再实现单动词用例；跑绿测试与增量检查。
+5. **设施与入口（`infra` → `api` → `lib.rs` → `apps/*`）**：实现端口与 `Row ↔ Entity` 映射、在边界翻译驱动错误、在 `api` 映射 DTO 与状态码、在 `lib.rs` 导出最小公开面并在 `apps/*` 装配，补齐集成与 E2E 测试。
+6. **终检**：运行 `python .arch/arch_check.py`、`cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo test --workspace`，全部通过后再交付。

@@ -1,225 +1,171 @@
-"""Public checks against small installed projects, including the Rust crate layout."""
+"""Tests for Mermaid package/component diagram (architecture/components.mmd) and design lock."""
 from tests.test_install import ProjectCase
 
-COMPONENTS = 'component "crates/order" as Orders'
-CLASSES = """' @file crates/order/src/domain.rs
-interface Store {
-    +save(id: u32): bool
-}
-' @file crates/order/src/infra.rs
-class DiskStore
-DiskStore ..|> Store
-' @file crates/order/src/usecases.rs
-class CreateOrder {
-    +execute(id: u32): bool
-}
-CreateOrder ..> Store"""
-CASES = """actor Buyer
-usecase "买家下单" as Place
-Buyer --> Place"""
-FLOW = """actor Buyer
-participant CreateOrder
-participant Store
-Buyer -> CreateOrder : execute(id)
-alt enabled
-CreateOrder -> Store : save(id)
-else disabled
-CreateOrder --> Buyer : rejected
-end"""
-DOMAIN = "pub trait Store { fn save(&self, id: u32) -> bool; }"
-INFRA = """use crate::domain::Store;
-pub struct DiskStore;
-impl Store for DiskStore {
-    fn save(&self, id: u32) -> bool { id != 0 }
-}"""
-SOURCE = """use crate::domain::Store;
-pub struct CreateOrder<S: Store>(pub S);
-impl<S: Store> CreateOrder<S> {
-    pub fn execute(&self, id: u32) -> bool { self.0.save(id) }
-    fn helper(&self) {}
-}"""
+DIAGRAM = """flowchart TD
+  subgraph Entry["应用入口"]
+    Server["apps/server"]
+    Worker["apps/worker"]
+  end
+  subgraph OrderLayer["订单编排层"]
+    Order["modules/order"]
+  end
+  subgraph FulfillmentLayer["履约配送层"]
+    Shipping["modules/shipping"]
+  end
+  subgraph GoodsLayer["商品与库存层"]
+    Catalog["modules/catalog"]
+    Inventory["modules/inventory"]
+  end
+  subgraph IdentityLayer["基础身份层"]
+    Auth["modules/auth"]
+  end
+
+  Entry -->|装配与调度| OrderLayer
+  Worker -.->|异步发货同步| FulfillmentLayer
+  OrderLayer -->|创建发货单| FulfillmentLayer
+  OrderLayer -- 查价与预占库存 --> GoodsLayer
+  OrderLayer -->|校验用户身份| IdentityLayer
+  FulfillmentLayer -->|核对出库库存| GoodsLayer
+  Catalog -->|查询可售余量| Inventory"""
 
 
-class DiagramCase(ProjectCase):
-    def diagram(self, name, body):
-        self.write("architecture/" + name + ".puml", "@startuml\n" + body + "\n@enduml\n")
+class ComponentUml(ProjectCase):
+    def diagram(self, body):
+        self.write("architecture/components.mmd", body + "\n")
 
-    def setUp(self):
-        super().setUp()
-        self.cli("init", "--language=rust")
-        self.diagram("components", COMPONENTS)
-        self.diagram("modules/order/classes", CLASSES)
-        self.diagram("usecases", CASES)
-        self.diagram("modules/order/sequences/Place", FLOW)
+    def guard(self, path):
+        patch = f"*** Begin Patch\n*** Update File: {path}\n*** End Patch"
+        reply = self.hook("codex", "PreToolUse", {"tool_name": "apply_patch", "tool_input": {"command": patch}})
+        return reply.get("hookSpecificOutput", {}).get("permissionDecision")
 
-    def source(self):
-        self.write("crates/order/Cargo.toml", '[package]\nname="order"\nversion="0.1.0"\nedition="2021"\n')
-        self.write("crates/order/src/lib.rs", "pub mod domain;\npub mod infra;\npub mod usecases;\n")
-        self.write("crates/order/src/domain.rs", DOMAIN)
-        self.write("crates/order/src/infra.rs", INFRA)
-        self.write("crates/order/src/usecases.rs", SOURCE)
+    def write_workspace(self):
+        for rel, name in [
+            ("apps/server", "server"),
+            ("apps/worker", "worker"),
+            ("crates/kernel", "kernel"),
+            ("modules/order", "order"),
+            ("modules/shipping", "shipping"),
+            ("modules/catalog", "catalog"),
+            ("modules/inventory", "inventory"),
+            ("modules/auth", "auth"),
+        ]:
+            self.write(f"{rel}/Cargo.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
+        self.write("crates/kernel/src/lib.rs", "pub struct SkuId(pub u64);\n")
+        self.write("modules/auth/src/lib.rs", "pub struct AuthSvc;\n")
+        self.write("modules/inventory/src/lib.rs", "use kernel::SkuId;\npub struct StockSvc(pub SkuId);\n")
+        self.write("modules/catalog/src/lib.rs", "mod infra;\npub struct CatalogSvc;\n")
+        self.write("modules/catalog/src/infra.rs", "use inventory::StockSvc;\n")
+        self.write("modules/shipping/src/lib.rs", "mod infra;\npub struct ShippingSvc;\n")
+        self.write("modules/shipping/src/infra.rs", "use inventory::StockSvc;\n")
+        self.write("modules/order/src/lib.rs", "mod infra;\npub struct OrderSvc;\n")
+        self.write("modules/order/src/infra.rs",
+                   "use shipping::ShippingSvc;\nuse catalog::CatalogSvc;\nuse auth::AuthSvc;\n")
+        self.write("apps/server/src/main.rs", "use order::OrderSvc;\nfn main() {}\n")
+        self.write("apps/worker/src/main.rs", "use shipping::ShippingSvc;\nfn main() {}\n")
 
-    def ok(self, *args):
-        result = self.check(*args)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return result.stdout
+    def test_logical_layers_over_flat_modules_and_lock(self):
+        self.cli("init", "--agent", "codex", "--uml")
+        self.assertEqual(self.check().returncode, 0)
+        self.assertEqual(self.guard("modules/order/src/lib.rs"), "deny")
+        self.assertIsNone(self.guard("architecture/components.mmd"))
 
-    def fails(self, detail, *args):
-        result = self.check(*args)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn(detail, result.stdout)
-        return result.stdout
+        self.diagram(DIAGRAM)
+        self.assertEqual(self.check("--design").returncode, 0)
+        self.assertEqual(self.check("--lock-design").returncode, 0)
+        self.assertEqual(self.guard("architecture/components.mmd"), "deny")
+        self.assertIsNone(self.guard("modules/order/src/lib.rs"))
 
+        self.write_workspace()
+        res = self.check()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
-class Design(DiagramCase):
-    def test_design_before_coding_and_impact(self):
-        self.ok("--design")
-        self.assertIn("crates/order/src/usecases.rs", self.ok("--impact", "Place"))
-        for item in ("Store", "crates/order/src/domain.rs", "Orders"):
-            output = self.ok("--impact", item)
-            for name in ("CreateOrder", "DiskStore", "sequences/Place.puml"):
-                self.assertIn(name, output)
-        self.fails("Missing", "--impact", "Missing")
-        self.cli("upgrade")
-        self.ok("--design")
+        # Reverse layer dependency (履约配送层 -> 订单编排层) is blocked with clear rule name and logical packages.
+        self.write("modules/shipping/src/infra.rs", "use order::OrderSvc;\n")
+        res = self.check()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("error[Diagram.Component]", res.stdout)
+        self.assertIn("modules/shipping(履约配送层) → modules/order(订单编排层)", res.stdout)
+        self.write("modules/shipping/src/infra.rs", "use inventory::StockSvc;\n")
 
-    def test_reject_broken_links_locations_and_unsupported_syntax(self):
-        for path, original, broken, detail in [
-            ("components", COMPONENTS, COMPONENTS + '\nOrders ..> Ghost', "Ghost"),
-            ("components", COMPONENTS, COMPONENTS + '\ncomponent "crates/c" as C\nOrders ..> C\nC ..> Orders', "环"),
-            ("modules/order/classes", CLASSES, CLASSES.replace("crates/order", "../order"), "../order"),
-            ("modules/order/classes", CLASSES, CLASSES.replace("crates/order", "crates/bad"), "crates/bad"),
-            ("modules/order/classes", CLASSES, CLASSES + "\nclass Store", "Store"),
-            ("modules/order/classes", CLASSES, CLASSES + "\n!include outside", "!include"),
-            ("usecases", CASES, CASES.replace("Place", "Missing"), "Place"),
-            ("modules/order/sequences/Place", FLOW, FLOW.replace("save(", "typo("), "typo"),
-            ("modules/order/sequences/Place", FLOW, FLOW.replace("Store", "Unknown"), "Unknown"),
-            ("modules/order/sequences/Place", FLOW, FLOW.removesuffix("end"), "end"),
+        # Declared non-business crate (apps/server -> modules/auth) not in diagram is caught.
+        self.write("apps/server/src/main.rs", "use auth::AuthSvc;\nfn main() {}\n")
+        res = self.check()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("apps/server(应用入口) → modules/auth(基础身份层)", res.stdout)
+        self.write("apps/server/src/main.rs", "use order::OrderSvc;\nfn main() {}\n")
+
+        # Undeclared business module fails.
+        self.write("modules/coupon/src/lib.rs", "pub struct Coupon;\n")
+        self.assertIn("业务模块 modules/coupon 未在 architecture/components.mmd 中声明", self.check().stdout)
+        (self.root / "modules/coupon/src/lib.rs").unlink()
+
+        # Modifying locked diagram requires --revise-design then --lock-design.
+        self.diagram(DIAGRAM + "\n%% sneaky edit")
+        self.assertEqual(self.check().returncode, 1)
+        self.assertEqual(self.check("--revise-design").returncode, 0)
+        self.assertIsNone(self.guard("architecture/components.mmd"))
+        self.assertEqual(self.guard("modules/order/src/lib.rs"), "deny")
+        self.assertEqual(self.check("--lock-design").returncode, 0)
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_same_package_components_require_explicit_edge(self):
+        self.cli("init", "--agent", "codex", "--uml")
+        self.diagram("""flowchart LR
+  subgraph GoodsLayer["商品与库存层"]
+    Catalog["modules/catalog"]
+    Inventory["modules/inventory"]
+  end""")
+        self.assertEqual(self.check("--lock-design").returncode, 0)
+        for name in ("catalog", "inventory"):
+            self.write(f"modules/{name}/Cargo.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
+            self.write(f"modules/{name}/src/lib.rs", f"pub struct {name.title()};\n")
+        self.write("modules/catalog/src/infra.rs", "use inventory::Inventory;\n")
+        res = self.check()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("modules/catalog(商品与库存层) → modules/inventory(商品与库存层)", res.stdout)
+
+        self.assertEqual(self.check("--revise-design").returncode, 0)
+        self.diagram("""flowchart LR
+  subgraph GoodsLayer["商品与库存层"]
+    Catalog["modules/catalog"]
+    Inventory["modules/inventory"]
+  end
+  Catalog -->|查询可售余量| Inventory""")
+        self.assertEqual(self.check("--lock-design").returncode, 0)
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_reject_invalid_mermaid_and_package_cycles(self):
+        self.cli("init", "--agent", "codex", "--uml")
+        for bad, detail in [
+            ('A["modules/a"]', "首行需要 Mermaid"),
+            ('```mermaid\nflowchart TD\nA["modules/a"]\n```', "代码围栏"),
+            ('flowchart TD\nA["modules/a"]\nA --> Ghost', "Ghost"),
+            ('flowchart TD\nA["modules/a"]\nB["modules/b"]\nA --> B\nB --> A', "环"),
+            ('flowchart TD\n  subgraph OL["订单编排层"]\n    Order["modules/order"]\n  end\n'
+             '  subgraph GL["商品与库存层"]\n    Catalog["modules/catalog"]\n  end\n'
+             '  OL --> GL\n  Catalog --> Order', "包级依赖环"),
+            ('flowchart TD\n  subgraph OL["订单编排层"]\n    Order["modules/order"]\n  end\n  Order --> OL', "所属包"),
+            ('flowchart TD\nA["modules/a"]\nA --> A', "自依赖"),
+            ('flowchart TD\n  subgraph A["层A"]\n    subgraph B["层B"]\n      M["modules/a"]\n    end\n  end', "嵌套"),
+            ('flowchart TD\n  subgraph "订单编排层"\n    A["modules/a"]\n  end', "英文标识"),
+            ('flowchart TD\nA["modules/a"]\n  subgraph C["空层"]\n  end', "空包"),
+            ('flowchart TD\n  subgraph M["空层"]\n  end', "至少需要声明一个"),
+            ('flowchart TD\nE["../escape"]', "相对路径"),
         ]:
             with self.subTest(detail=detail):
-                self.diagram(path, broken)
-                self.fails(detail, "--design")
-                self.diagram(path, original)
-        (self.root / "architecture/modules/order/sequences/Place.puml").unlink()
-        self.fails("Place", "--design")
+                self.diagram(bad)
+                r = self.check("--design")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("error[Diagram.Component]", r.stdout)
+                self.assertIn(detail, r.stdout)
 
-    def test_uml_install_does_not_require_fake_business_code(self):
-        target = self.root / "fresh"
-        target.mkdir()
-        self.root = target
-        self.cli("init", "--language=rust", "--uml")
-        self.ok()
-        self.write("crates/order/src/domain.rs", DOMAIN)
-        self.fails("components.puml")
-        self.cli("upgrade")
-        self.fails("components.puml")
-
-
-class Structure(DiagramCase):
-    def test_rust_inline_test_doubles_are_not_business_types(self):
-        self.source()
-        self.write("crates/order/src/domain.rs", DOMAIN + """
-#[cfg(test)]
-mod tests {
-    struct Fake;
-    impl super::Store for Fake { fn save(&self, id: u32) -> bool { id != 0 } }
-}
-""")
-        self.ok()
-        self.write("crates/order/src/domain.rs", self.read("crates/order/src/domain.rs") + "pub struct Outside;")
-        self.fails("Outside")
-
-    def test_other_language_member_signatures(self):
-        self.diagram("components", 'component "modules/cart" as Cart')
-        self.diagram("modules/order/sequences/Place", "Buyer -> CreateOrder : execute(id)")
-        for suffix, method, good in [
-            ("ts", "+execute(id: number): boolean", "export class CreateOrder { execute(id: number): boolean { return true; } }"),
-            ("hpp", "+execute(id: int): bool", "class CreateOrder { public: bool execute(int id); };"),
-            ("go", "+execute(id: int): bool", "package cart\ntype CreateOrder struct{}\nfunc (c CreateOrder) execute(id int) bool {return true}"),
-        ]:
-            with self.subTest(suffix=suffix):
-                path = "modules/cart/usecases/create." + suffix
-                self.diagram("modules/order/classes", f"' @file {path}\nclass CreateOrder {{\n{method}\n}}")
-                self.write(path, good)
-                self.ok()
-                self.write(path, good.replace("execute", "other"))
-                self.fails("execute")
-                (self.root / path).unlink()
-
-    def test_new_public_method_and_unclassified_module_source_are_reported(self):
-        self.source()
-        self.write("crates/order/src/usecases.rs", SOURCE.replace("fn helper", "pub fn helper"))
-        self.fails("helper")
-        self.write("crates/order/src/usecases.rs", SOURCE)
-        self.write("crates/order/src/other/item.rs", "pub struct Outside;")
-        self.fails("other/item.rs")
-
-    def test_existing_unrelated_diagram_does_not_opt_in(self):
-        self.root = self.root / "old-app"
-        self.root.mkdir()
-        self.cli()
-        self.diagram("network", "a -> b")
-        self.write("modules/auth/domain/user.py", "class User: pass")
-        self.ok()
-        self.assertEqual(self.hook("codex", "Stop", {}), {})
-
-    def test_missing_wrong_file_or_unplanned_types_and_modules(self):
-        self.fails("crates/order")
-        self.source()
-        self.ok()
-        self.write("crates/order/src/usecases.rs", '// pub struct CreateOrder;\nconst X:&str = "struct CreateOrder;";')
-        self.write("crates/order/src/api.rs", SOURCE)
-        self.fails("crates/order/src/usecases.rs")
-        self.write("crates/order/src/usecases.rs", SOURCE)
-        self.write("crates/order/src/api.rs", "pub enum Extra { Ok }")
-        self.fails("Extra")
-        self.write("crates/order/src/api.rs", "")
-        self.write("crates/other/src/lib.rs", "pub fn greet() {}")
-        self.fails("crates/other")
-
-    def test_rust_signature_visibility_and_trait_implementation(self):
-        self.source()
-        for old, new in [("pub fn", "fn"), ("u32", "u64"), ("-> bool", "-> u32"), ("execute", "run")]:
-            with self.subTest(new=new):
-                self.write("crates/order/src/usecases.rs", SOURCE.replace(old, new))
-                self.fails("execute")
-        self.write("crates/order/src/usecases.rs", SOURCE)
-        self.write("crates/order/src/infra.rs", INFRA.replace("Store for ", ""))
-        self.fails("Store")
-        self.write("crates/order/src/infra.rs", INFRA.replace("id: u32", "id: u64"))
-        self.fails("save")
-
-    def test_undeclared_facade_dependency_and_incremental_deletion(self):
-        self.source()
-        self.write("crates/customer/src/lib.rs", "pub fn check() {}")
-        self.write("crates/customer/Cargo.toml", '[package]\nname="customer"')
-        self.write("crates/order/src/infra.rs", "use customer::check;\n" + INFRA)
-        modules = COMPONENTS + '\ncomponent "crates/customer" as Customers'
-        self.diagram("components", modules)
-        self.fails("Customers")
-        self.diagram("components", modules + "\nOrders ..> Customers")
-        self.ok()
+    def test_committed_diagram_auto_locks_on_checkout(self):
         self.git("init")
+        self.cli("init", "--agent", "codex")
+        self.diagram('flowchart TD\n  subgraph IdentityLayer["基础身份层"]\n    Auth["modules/auth"]\n  end')
+        self.write("modules/auth/Cargo.toml", '[package]\nname = "auth"\nversion = "0.1.0"\n')
+        self.write("modules/auth/src/lib.rs", "pub struct Auth;\n")
         self.git("add", ".")
-        self.git("commit", "-qm", "baseline")
-        (self.root / "crates/order/src/usecases.rs").unlink()
-        self.fails("CreateOrder", "--changed", "HEAD")
-
-    def test_python_members_and_private_helpers(self):
-        self.diagram("components", 'component "modules/cart" as Cart')
-        self.diagram("modules/order/classes", """' @file modules/cart/usecases/create.py
-class CreateOrder {
-  +limit: int
-  +execute(id: int): bool
-}""")
-        self.diagram("modules/order/sequences/Place", "Buyer -> CreateOrder : execute(id)")
-        path = "modules/cart/usecases/create.py"
-        source = "class CreateOrder:\n    limit: int\n    def execute(self, id: int) -> bool: return True\n    def _extra(self): pass"
-        self.write(path, source)
-        self.ok()
-        self.write(path, source.replace("limit: int", "limit: str"))
-        self.fails("limit")
-        self.write(path, source.replace("id: int", "id: str"))
-        self.fails("execute")
-        self.write(path, source + "\nclass Sneaky: pass")
-        self.fails("Sneaky")
+        self.git("commit", "-qm", "base")
+        self.assertEqual(self.guard("architecture/components.mmd"), "deny")
+        self.assertEqual(self.check().returncode, 0)

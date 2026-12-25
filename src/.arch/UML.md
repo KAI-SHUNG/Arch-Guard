@@ -1,79 +1,56 @@
-# AI 如何设计、实现和维护 UML
+# 功能模块包/部件图（`architecture/components.mmd`）
 
-在启用 UML 的项目中，收到第一个业务需求时由 AI 创建图。空项目无需预先虚构业务。只改文案或排查问题不用建图。图在项目根目录 `architecture/` 下，随源码提交。只使用下面的 PlantUML 子集，不需要安装绘图软件。每个文件一张图，UTF-8，普通注释以单引号开头，禁止 include 和宏。
+启用架构图（`.arch/config.toml` 中 `[uml] required = true` 或项目已有 `architecture/components.mmd`）时，用这一张 Mermaid 图定义**软件的功能分层与依赖方向**，而不是重复列出磁盘文件夹。
 
-## 四张图的最小 Rust 示例
+- **物理目录保持扁平**：磁盘上业务 crate 都平级放在 `modules/*` 下，不嵌套文件夹。
+- **逻辑架构在图中分层**：用 `subgraph ID["<功能层名称>"] ... end` 把扁平模块划分成订单编排层、履约配送层、商品与库存层、基础身份层等功能包，再用箭头明确层与层、模块与模块之间**允许的依赖方向**。
 
-先写 `architecture/usecases.puml`，用稳定的英文标识关联参与者和行为。多行为计划的验收条件中写明对应的用例 ID。
+## 语法与示例
 
-```plantuml
-@startuml
-actor Buyer
-usecase "买家下单" as Place
-Buyer --> Place
-@enduml
+使用标准 Mermaid `flowchart` 子集（UTF-8，`%%` 开头为注释，文件内不加 Markdown 代码围栏，禁止 `subgraph` 嵌套）：
+
+```mermaid
+flowchart TD
+  subgraph OrderLayer["订单编排层"]
+    Order["modules/order"]
+  end
+
+  subgraph FulfillmentLayer["履约配送层"]
+    Shipping["modules/shipping"]
+  end
+
+  subgraph GoodsLayer["商品与库存层"]
+    Catalog["modules/catalog"]
+    Inventory["modules/inventory"]
+  end
+
+  subgraph IdentityLayer["基础身份层"]
+    Auth["modules/auth"]
+  end
+
+  %% 包级依赖方向（宏观功能分层，禁止反向与循环）
+  OrderLayer -->|创建发货单| FulfillmentLayer
+  OrderLayer -->|查价与预占库存| GoodsLayer
+  OrderLayer -->|校验用户身份| IdentityLayer
+  FulfillmentLayer -->|核对出库库存| GoodsLayer
+
+  %% 同包内组件如需协作，也需显式连线
+  Catalog -->|查询可售余量| Inventory
 ```
 
-在 `architecture/components.puml` 中确定业务模块目录。目录取自 `--explain` 输出的模块字段。用 `Orders ..> Customers` 允许跨模块静态依赖，仍须遵守分层和公开面规则。运行时事件只写入时序图。
+- 支持的箭头：`-->`、`-.->`、`==>`，均可带说明标签（如 `-->|查价与预占|`、`-- 查价与预占 -->`）。
+- 可按需把 `apps/*`（如 `apps/server`、`apps/worker`）或 `crates/*` 放入对应 `subgraph` 连线；未放入图中时，它们仅受基础分层规则（`Depend.Layer`）约束。
 
-```plantuml
-@startuml
-component "crates/order" as Orders
-@enduml
-```
+## 依赖规则（`Diagram.Component`）
 
-用 `architecture/modules/order/classes.puml` 确定每个类型的位置。`' @file` 作用到下一个位置声明。标识全局唯一，同名类可写成 `class "Order" as SalesOrder`。每个方法单独一行，只写参数及返回类型，不写 self，Rust 单元返回值写 `()`。用 `+id: u32` 声明字段。Rust 的 struct 用 class，trait 用 interface，枚举用 enum。
+1. **包级箭头**（`OrderLayer --> GoodsLayer`）：允许源包内组件单向依赖目标包内组件；反向依赖自动被拦截，且包级依赖图必须无环。
+2. **组件级箭头**（`Catalog --> Inventory`）：用于更精细的模块级授权，或同一逻辑包内部组件之间的依赖（同包内组件不会自动互通，需显式连线）。
+3. **模块覆盖**：所有 `modules/*` 业务源码所属模块必须在图中声明。
 
-```plantuml
-@startuml
-' @file crates/order/src/domain.rs
-interface Store {
-  +save(id: u32): bool
-}
-' @file crates/order/src/infra.rs
-class DiskStore
-DiskStore ..|> Store
-' @file crates/order/src/usecases.rs
-class CreateOrder {
-  +execute(id: u32): bool
-}
-CreateOrder ..> Store
-@enduml
-```
+## 校验与锁定命令
 
-每个用例一个 `sequences/<用例ID>.puml`。例如 `architecture/modules/order/sequences/Place.puml`。实线调用已声明的方法，虚线返回结果。用 alt、else、opt、loop、par、group 和 end 表达分支。用测试验证拒绝时没有写入等关键约束。
+以下命令均基于 `python .arch/arch_check.py`：
 
-```plantuml
-@startuml
-actor Buyer
-participant CreateOrder
-participant Store
-Buyer -> CreateOrder : execute(id)
-alt 允许下单
-  CreateOrder -> Store : save(id)
-else 拒绝下单
-  CreateOrder --> Buyer : rejected
-end
-@enduml
-```
-
-## 设计和实现的切换
-
-以下选项均加在 `python .arch/arch_check.py` 之后。
-
-- `--design` 在写代码前检查四种图、目录归属、标识引用、接口关系、组件环和场景调用。确认范围后运行 `--lock-design`。已有仓库中与 HEAD 一致的已提交图也视为锁定。
-- `--impact Store` 或 `--impact crates/order/src/domain.rs` 列出依赖它的设计、代码位置和时序图。只更新受影响的图。前置编辑保护会拦住改图。经维护者明确同意后用 `--revise-design` 开始修改，改完重新锁定。该命令本身无法证明授权。
-- 实现时按 AGENTS.md 执行 TDD。用 `--changed HEAD` 检查改动。更改图或模块清单会扩大检查范围。无参数执行全量检查，比较已归类非测试源码的模块、跨模块导入、类型、文件位置、已声明成员和接口实现。增量检查不能代替全量检查。
-- Python 使用 AST。Rust 使用轻量语法匹配，类型、impl 和 trait 实现放在同一文件。Go、C++、TS/JS 只匹配常见声明。宏、复杂泛型、条件编译、跨文件实现和动态类型可能漏检或误报。直接类依赖用于影响分析，实际协作、额外成员、可见性细节和时序由审查者结合编译器和测试验证。未归类源码不参与结构对照，请先核对布局。
-
-## 独立审查
-
-主线程完成测试后运行 `--review`，把输出中的摘要和原始需求、受影响的图、任务清单、差异及实际测试结果交给一个独立只读子智能体。不要让它改实现、图或测试。已有通过记录只对相同输入有效。
-
-审查者逐项核查原始需求和用例，检查承诺的任务有无遗漏、真实入口和装配是否可达、分支顺序、禁止的副作用以及测试断言。缺证据选 UNVERIFIED，有偏差选 FAIL，充分满足才选 PASS。不要根据主线程的完成总结下结论。无需再次派发。最终消息仅用下列格式，替换摘要、结论和依据。
-
-```text
-ARCH_REVIEW <64位摘要> PASS Place 拒绝路径见 usecases.rs 第 12 行，reject_order 验证 save 调用为零
-```
-
-Codex 和 Claude Code 通过 SubagentStop 收取。Antigravity 子智能体用 send_message 向父会话发送同样的文本。主线程等待后重跑 `--review`。Stop 会复核，重试耗尽只结束对话。客户端未启用相关钩子、无法派发或没有合格回执时报告未验证。设计锁和审查记录保存在本地 `.arch/.state/`，防止意外偏离，无法防御能任意改写工作区或伪造事件的进程。
+- `--design`：编码前校验 `architecture/components.mmd` 的语法、包/组件级无环性（允许源码尚未创建）。
+- `--lock-design`：校验并锁定当前组件图快照（保存在 `.arch/.state/design`），随后开始编码。已提交到 `HEAD` 的图默认视为锁定。
+- `--revise-design`：调整功能分层或新增依赖方向时，先取得维护者确认再解锁修改，改完重新 `--lock-design`。
