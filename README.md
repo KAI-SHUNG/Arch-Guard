@@ -142,12 +142,10 @@ flowchart TD
 ```
 
 ```sh
-python .arch/arch_check.py --design         # 校验包/部件图语法与包/组件两级无环
-python .arch/arch_check.py --lock-design    # 锁定设计，进入编码阶段
-python .arch/arch_check.py --revise-design  # 维护者确认后解锁修改，改完重新锁定
+python .arch/arch_check.py --design         # 仅校验包/部件图语法与包/组件两级无环
 ```
 
-启用后，检查器会校验（`Diagram.Component`）：① 所有 `modules/*` 业务模块已在图中归属到对应功能包；② 跨模块（及图中已声明的 `apps`/`crates` 间）代码引用符合图中的包级或组件级依赖方向；③ 锁定期间禁止 AI 擅自改图绕过检查。
+启用后（零手动状态、按事实触发）：① `architecture/components.mmd` 受编辑前保护，非规划期触碰会拦截或请求维护者确认；② 代码里所有 `modules/*` 业务模块须在图中归属到对应功能包（规划中未开工的模块不报错）；③ 跨模块引用须符合图中的包级或组件级依赖方向；④ 仅讨论或改图时 `Stop` 不跑代码门禁，改了 `.rs` / `Cargo.toml` 自动触发全量检查。
 
 ---
 
@@ -158,7 +156,7 @@ python .arch/arch_check.py --revise-design  # 维护者确认后解锁修改，�
 
 | 客户端 | 配置文件 | 编辑前保护 | 事中增量反馈 | 终检门禁（Stop） |
 |---|---|---|---|---|
-| Antigravity | `.agents/hooks.json` | 受保护配置 / 旧测试 / 锁定图请求确认 | `PreInvocation` | `continue` |
+| Antigravity | `.agents/hooks.json` | 受保护配置 / 旧测试 / 架构图请求确认 | `PreInvocation` | `continue` |
 | Codex | `.codex/hooks.json` | 拦截受保护路径的 `apply_patch` | `PostToolUse` | `block` |
 | Claude Code | `.claude/settings.json` | 编辑工具请求确认 | `PostToolUse` | `block` |
 

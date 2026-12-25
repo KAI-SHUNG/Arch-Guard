@@ -1,4 +1,4 @@
-"""Logical package/component Mermaid parser, validator and local design lock.
+"""Stateless Mermaid package/component diagram parser and validator.
 
 Checks architecture/components.mmd (Mermaid flowchart subset):
 - `subgraph ID["逻辑层名"] ... end` groups flat physical crates into logical layers/subsystems
@@ -7,16 +7,11 @@ Checks architecture/components.mmd (Mermaid flowchart subset):
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import re
-import subprocess
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 DIAGRAM = "architecture/components.mmd"
-LOCK = ".arch/.state/design"
-EDITING = "editing"
 
 ID = r"[A-Za-z_]\w*"
 HEADER_RE = re.compile(r"^(?:flowchart|graph)\s+(?:TD|TB|LR|RL|BT)$")
@@ -163,76 +158,10 @@ def diagram_path(root: Path) -> Path | None:
     return path
 
 
-def digest(file: Path) -> str:
-    return hashlib.sha256(file.read_bytes()).hexdigest()
-
-
-def baseline(root: Path, file: Path | None) -> str:
-    lock = root / LOCK
-    if lock.exists():
-        return json.loads(lock.read_text(encoding="ascii"))
-    if not (root / ".git").exists():
-        return ""
-    try:
-        tracked = subprocess.check_output(
-            ["git", "ls-tree", "--name-only", "HEAD", "--", DIAGRAM],
-            cwd=root, stderr=subprocess.DEVNULL, timeout=5,
-        ).strip()
-        if not tracked:
-            return ""
-        if not file:
-            return "deleted"
-        diff = subprocess.check_output(
-            ["git", "diff", "--name-only", "HEAD", "--", DIAGRAM],
-            cwd=root, stderr=subprocess.DEVNULL, timeout=5,
-        ).strip()
-        return "modified" if diff else digest(file)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-
-
-def write_lock(root: Path, value: str) -> None:
-    path = root / LOCK
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value), encoding="ascii")
-
-
-def edit_guard(root: Path, rel: str, required: bool, is_business: bool) -> str:
-    is_diagram = rel == DIAGRAM
-    if not is_diagram and not is_business:
-        return ""
+def load_design(root: Path, *, require_file: bool = False) -> Design | None:
     file = diagram_path(root)
-    locked = baseline(root, file)
-    if is_diagram:
-        if locked and locked != EDITING:
-            return f"{DIAGRAM} 已锁定。取得维护者确认后，先运行 python .arch/arch_check.py --revise-design。"
-        return ""
-    if file or locked or required:
-        if not file or locked != digest(file):
-            return f"请先维护 {DIAGRAM}，校验通过后运行 python .arch/arch_check.py --lock-design。"
-    return ""
-
-
-def prepare(root: Path, args, required: bool) -> Design | None:
-    if args.revise_design:
-        write_lock(root, EDITING)
-        print(f"设计已解锁，可编辑 {DIAGRAM}；完成后请重新 --lock-design。")
-        return None
-    file = diagram_path(root)
-    locked = baseline(root, file)
-    if not file and not (locked or args.design or args.lock_design):
-        return None
     if not file:
-        raise ValueError(f"缺少 {DIAGRAM}，请先创建 Mermaid 包/部件图（见 .arch/UML.md）")
-    current = digest(file)
-    if locked and locked not in (EDITING, current) and not args.design:
-        raise ValueError(f"已锁定的 {DIAGRAM} 被修改。请恢复，或确认后执行 --revise-design 再 --lock-design。")
-    design = Design(file)
-    if args.lock_design:
-        write_lock(root, current)
-        print("Mermaid 包/部件图已锁定")
-    elif args.design:
-        print("Mermaid 包/部件图校验通过")
-    elif locked == EDITING:
-        raise ValueError(f"{DIAGRAM} 尚在编辑中，实施前请运行 --lock-design")
-    return design
+        if require_file:
+            raise ValueError(f"缺少 {DIAGRAM}，请先创建 Mermaid 包/部件图（见 .arch/UML.md）")
+        return None
+    return Design(file)

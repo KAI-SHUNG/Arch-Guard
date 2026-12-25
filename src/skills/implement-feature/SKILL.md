@@ -5,7 +5,7 @@ description: 在 Rust Workspace 中新增功能、创建业务模块或跨层修
 
 # 实现功能（Rust Workspace）
 
-先读 `.arch/ARCHITECTURE.md` 与根目录 `AGENTS.md`。若启用架构图（`architecture/components.mmd`），先读 `.arch/UML.md` 并完成校验与 `--lock-design`。
+先读 `.arch/ARCHITECTURE.md` 与根目录 `AGENTS.md`。若启用架构图（`architecture/components.mmd`），先读 `.arch/UML.md` 并核对模块边界与依赖方向（改动架构图须经维护者确认并过 `--design`）。
 
 ## 执行顺序（只处理本次涉及的层）
 

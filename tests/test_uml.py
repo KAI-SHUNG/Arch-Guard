@@ -1,4 +1,4 @@
-"""Tests for Mermaid package/component diagram (architecture/components.mmd) and design lock."""
+"""Tests for stateless Mermaid package/component diagram (architecture/components.mmd)."""
 from tests.test_install import ProjectCase
 
 DIAGRAM = """flowchart TD
@@ -33,10 +33,15 @@ class ComponentUml(ProjectCase):
     def diagram(self, body):
         self.write("architecture/components.mmd", body + "\n")
 
-    def guard(self, path):
+    def guard(self, host, path):
+        if host == "antigravity":
+            return self.hook("antigravity", "PreToolUse", {"toolCall": {"name": "edit_file", "args": {"Path": path}}}).get("decision")
+        if host == "claude":
+            r = self.hook("claude", "PreToolUse", {"tool_name": "Edit", "tool_input": {"file_path": path}})
+            return r.get("hookSpecificOutput", {}).get("permissionDecision")
         patch = f"*** Begin Patch\n*** Update File: {path}\n*** End Patch"
-        reply = self.hook("codex", "PreToolUse", {"tool_name": "apply_patch", "tool_input": {"command": patch}})
-        return reply.get("hookSpecificOutput", {}).get("permissionDecision")
+        r = self.hook("codex", "PreToolUse", {"tool_name": "apply_patch", "tool_input": {"command": patch}})
+        return r.get("hookSpecificOutput", {}).get("permissionDecision")
 
     def write_workspace(self):
         for rel, name in [
@@ -63,23 +68,27 @@ class ComponentUml(ProjectCase):
         self.write("apps/server/src/main.rs", "use order::OrderSvc;\nfn main() {}\n")
         self.write("apps/worker/src/main.rs", "use shipping::ShippingSvc;\nfn main() {}\n")
 
-    def test_logical_layers_over_flat_modules_and_lock(self):
-        self.cli("init", "--agent", "codex", "--uml")
+    def test_logical_layers_and_pretool_protection_without_lock(self):
+        self.cli("init", "--uml")
+        # Empty repo passes before any business code exists.
         self.assertEqual(self.check().returncode, 0)
-        self.assertEqual(self.guard("modules/order/src/lib.rs"), "deny")
-        self.assertIsNone(self.guard("architecture/components.mmd"))
+        # Writing modules/* before diagram exists is blocked; editing diagram asks maintainer.
+        self.assertEqual(self.guard("antigravity", "modules/order/src/lib.rs"), "force_ask")
+        self.assertEqual(self.guard("antigravity", "architecture/components.mmd"), "force_ask")
+        self.assertEqual(self.guard("claude", "architecture/components.mmd"), "ask")
+        self.assertEqual(self.guard("codex", "architecture/components.mmd"), "deny")
 
         self.diagram(DIAGRAM)
         self.assertEqual(self.check("--design").returncode, 0)
-        self.assertEqual(self.check("--lock-design").returncode, 0)
-        self.assertEqual(self.guard("architecture/components.mmd"), "deny")
-        self.assertIsNone(self.guard("modules/order/src/lib.rs"))
+        # Once diagram exists, business module files are freely editable without any manual lock step.
+        self.assertIsNone(self.guard("antigravity", "modules/order/src/lib.rs"))
+        self.assertIsNone(self.guard("codex", "modules/order/src/lib.rs"))
 
         self.write_workspace()
         res = self.check()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
-        # Reverse layer dependency (履约配送层 -> 订单编排层) is blocked with clear rule name and logical packages.
+        # Reverse layer dependency (履约配送层 -> 订单编排层) is blocked.
         self.write("modules/shipping/src/infra.rs", "use order::OrderSvc;\n")
         res = self.check()
         self.assertEqual(res.returncode, 1)
@@ -97,16 +106,6 @@ class ComponentUml(ProjectCase):
         # Undeclared business module fails.
         self.write("modules/coupon/src/lib.rs", "pub struct Coupon;\n")
         self.assertIn("业务模块 modules/coupon 未在 architecture/components.mmd 中声明", self.check().stdout)
-        (self.root / "modules/coupon/src/lib.rs").unlink()
-
-        # Modifying locked diagram requires --revise-design then --lock-design.
-        self.diagram(DIAGRAM + "\n%% sneaky edit")
-        self.assertEqual(self.check().returncode, 1)
-        self.assertEqual(self.check("--revise-design").returncode, 0)
-        self.assertIsNone(self.guard("architecture/components.mmd"))
-        self.assertEqual(self.guard("modules/order/src/lib.rs"), "deny")
-        self.assertEqual(self.check("--lock-design").returncode, 0)
-        self.assertEqual(self.check().returncode, 0)
 
     def test_same_package_components_require_explicit_edge(self):
         self.cli("init", "--agent", "codex", "--uml")
@@ -115,7 +114,6 @@ class ComponentUml(ProjectCase):
     Catalog["modules/catalog"]
     Inventory["modules/inventory"]
   end""")
-        self.assertEqual(self.check("--lock-design").returncode, 0)
         for name in ("catalog", "inventory"):
             self.write(f"modules/{name}/Cargo.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
             self.write(f"modules/{name}/src/lib.rs", f"pub struct {name.title()};\n")
@@ -124,14 +122,12 @@ class ComponentUml(ProjectCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("modules/catalog(商品与库存层) → modules/inventory(商品与库存层)", res.stdout)
 
-        self.assertEqual(self.check("--revise-design").returncode, 0)
         self.diagram("""flowchart LR
   subgraph GoodsLayer["商品与库存层"]
     Catalog["modules/catalog"]
     Inventory["modules/inventory"]
   end
   Catalog -->|查询可售余量| Inventory""")
-        self.assertEqual(self.check("--lock-design").returncode, 0)
         self.assertEqual(self.check().returncode, 0)
 
     def test_reject_invalid_mermaid_and_package_cycles(self):
@@ -159,56 +155,32 @@ class ComponentUml(ProjectCase):
                 self.assertIn("error[Diagram.Component]", r.stdout)
                 self.assertIn(detail, r.stdout)
 
-    def test_committed_diagram_auto_locks_on_checkout(self):
-        self.git("init")
-        self.cli("init", "--agent", "codex")
-        self.diagram('flowchart TD\n  subgraph IdentityLayer["基础身份层"]\n    Auth["modules/auth"]\n  end')
-        self.write("modules/auth/Cargo.toml", '[package]\nname = "auth"\nversion = "0.1.0"\n')
-        self.write("modules/auth/src/lib.rs", "pub struct Auth;\n")
-        self.git("add", ".")
-        self.git("commit", "-qm", "base")
-        self.assertEqual(self.guard("architecture/components.mmd"), "deny")
-        self.assertEqual(self.check().returncode, 0)
-
-    def test_design_phase_planned_modules_and_readonly_discussion_do_not_block_stop(self):
+    def test_fact_based_stop_gating_across_think_plan_and_implement(self):
         self.git("init")
         self.cli("init", "--agent", "antigravity", "--agent", "codex", "--uml")
         self.write(".arch/config.toml", '[uml]\nrequired = true\n[gate]\ncommands = [["python", "-c", "import sys; sys.exit(1)"]]\n')
-        # 5 modules planned in diagram, 0 Rust files written yet.
         self.diagram(DIAGRAM)
-        self.assertEqual(self.check("--lock-design").returncode, 0)
-        # Full check must pass even when planned modules have no source code yet.
-        res = self.check()
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        # Design-only Stop does NOT run failing cargo/gate commands or block discussion.
+        # Design phase (0 Rust files): full check passes & Stop does not run failing cargo commands.
+        self.assertEqual(self.check().returncode, 0)
         self.assertEqual(self.hook("antigravity", "Stop", {"terminationReason": "NO_TOOL_CALL"}), {})
         self.assertEqual(self.hook("codex", "Stop", {}), {})
 
-        # Commit baseline; read-only discussion (clean tree) must pass Stop cleanly.
+        # Commit baseline; read-only thinking (clean tree) and doc-only edits pass Stop cleanly.
         self.git("add", ".")
         self.git("commit", "-qm", "design")
         self.assertEqual(self.hook("antigravity", "Stop", {"terminationReason": "NO_TOOL_CALL"}), {})
-
-        # Writing a pure design doc (.md) does not trigger code gate.
-        self.write("docs/review.md", "# 架构评审记录\n")
+        self.write("docs/review.md", "# 架构讨论\n")
         self.assertEqual(self.hook("codex", "Stop", {}), {})
 
-        # Revising diagram during discussion validates --design without demanding immediate lock.
-        self.assertEqual(self.check("--revise-design").returncode, 0)
-        self.diagram(DIAGRAM + "\n%% updated note")
+        # Planning edit to components.mmd: valid Mermaid passes Stop (even before git commit), invalid Mermaid blocks!
+        self.diagram(DIAGRAM + "\n%% refined")
         self.assertEqual(self.hook("codex", "Stop", {}), {})
-        self.assertEqual(self.check("--lock-design").returncode, 0)
+        self.diagram('flowchart TD\nA["modules/a"]\nA --> Ghost')
+        self.assertIn("Ghost", self.hook("codex", "Stop", {})["reason"])
+        self.diagram(DIAGRAM)
 
-        # Sneaky edit or deletion of locked diagram without --revise-design IS caught by Stop.
-        self.diagram(DIAGRAM + "\n%% sneaky")
-        self.assertIn("已锁定", self.hook("codex", "Stop", {})["reason"])
-        (self.root / "architecture/components.mmd").unlink()
-        self.assertIn("已锁定", self.hook("codex", "Stop", {})["reason"])
-        self.diagram(DIAGRAM + "\n%% updated note")
-        self.assertEqual(self.check().returncode, 0)
-
-        # Incremental implementation: implementing only 1 of 5 planned modules passes full check!
+        # Implementing 1 of 5 planned modules triggers full gate (catches failing gate command, passes arch_check).
         self.write("modules/auth/Cargo.toml", '[package]\nname = "auth"\nversion = "0.1.0"\n')
         self.write("modules/auth/src/lib.rs", "pub struct AuthSvc;\n")
-        res = self.check()
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(self.check().returncode, 0)
+        self.assertIn("exit 1", self.hook("codex", "Stop", {})["reason"])

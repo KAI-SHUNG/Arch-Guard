@@ -5,9 +5,7 @@
   python .arch/arch_check.py                      # 全量检查
   python .arch/arch_check.py --changed HEAD       # 增量检查（跳过模块环）
   python .arch/arch_check.py --explain <file.rs>  # 查看文件归属与导入解析
-  python .arch/arch_check.py --design             # 编码前校验 architecture/components.mmd
-  python .arch/arch_check.py --lock-design        # 校验并锁定组件图
-  python .arch/arch_check.py --revise-design      # 解锁组件图以便修改
+  python .arch/arch_check.py --design             # 校验 architecture/components.mmd 语法与无环性
 退出码：0 通过 / 1 存在错误 / 2 配置错误
 """
 from __future__ import annotations
@@ -414,7 +412,7 @@ class Checker:
                 findings.append(Finding("Diagram.Component", mod, 1, f"业务模块 {mod} 未在 {uml.DIAGRAM} 中声明"))
         elif self.cfg["uml"]["required"] and seen_modules and not explain:
             findings.append(Finding("Diagram.Component", sorted(seen_modules)[0], 1,
-                                    f"已启用架构图，请先创建并锁定 {uml.DIAGRAM}"))
+                                    f"已启用架构图，请先创建 {uml.DIAGRAM}"))
 
         if changed is None and explain is None:
             findings += _check_cycles(edges)
@@ -544,9 +542,7 @@ def main(argv: list[str] | None = None) -> int:
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--changed", metavar="BASE", help="增量检查相对 BASE 变更的 .rs 文件")
     mode.add_argument("--explain", metavar="FILE", help="查看文件的层归属与导入解析")
-    mode.add_argument("--design", action="store_true", help="编码前校验 architecture/components.mmd")
-    mode.add_argument("--lock-design", action="store_true", help="校验并锁定 architecture/components.mmd")
-    mode.add_argument("--revise-design", action="store_true", help="解锁组件图以便修改")
+    mode.add_argument("--design", action="store_true", help="仅校验 architecture/components.mmd 语法与无环性")
     a = ap.parse_args(argv)
     root = a.root.resolve()
     try:
@@ -555,8 +551,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"arch_check: 配置错误 {exc}", file=sys.stderr)
         return 2
     try:
-        design = None if a.explain else uml.prepare(root, a, cfg["uml"]["required"])
-        if a.design or a.lock_design or a.revise_design:
+        design = None if a.explain else uml.load_design(root, require_file=a.design)
+        if a.design:
+            print("Mermaid 包/部件图校验通过 ✓")
             return 0
     except (OSError, ValueError) as exc:
         print(f"error[Diagram.Component] {exc}")

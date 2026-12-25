@@ -55,12 +55,13 @@ def protect(paths, cwd) -> str:
             continue
         if _is_protected(rel, prot):
             return f"{rel} 是受保护的配置或已提交测试。请先说明理由并交由维护者确认。"
+        if rel == uml.DIAGRAM and not prot["allow_protected_changes"]:
+            return f"{rel} 是架构图，非规划变更禁止擅自修改；若本次需调整架构设计，请维护者确认。"
         try:
-            is_biz = bool((arch_check.classify(rel) or (None, None))[1])
-            if reason := uml.edit_guard(ROOT, rel, uml_req, is_biz):
-                return reason
+            if uml_req and (arch_check.classify(rel) or (None, None))[1] and not uml.diagram_path(ROOT):
+                return f"已启用架构图，请先规划并创建 {uml.DIAGRAM}，再编写 modules/ 业务代码。"
         except (OSError, ValueError) as exc:
-            return f"无法核对设计锁：{exc}"
+            return f"架构图路径无效：{exc}"
     return ""
 
 
@@ -142,20 +143,12 @@ def gate(cfg: dict) -> str:
         if not code_changed and not diagram_changed:
             return "\n\n".join(problems)
         if diagram_changed and not code_changed:
-            file = uml.diagram_path(ROOT)
-            locked = uml.baseline(ROOT, file)
-            if locked and locked != uml.EDITING and (not file or locked != uml.digest(file)):
-                problems.append(f"已锁定的 {uml.DIAGRAM} 被修改或删除，请恢复或确认后执行 --revise-design。")
-            elif file:
+            if uml.diagram_path(ROOT):
                 if err := _run([*CHECK, "--design"], min(cfg["gate"]["timeout"], 30)):
                     problems.append(err)
             return "\n\n".join(problems)
     elif not _has_rust_sources():
-        file = uml.diagram_path(ROOT)
-        locked = uml.baseline(ROOT, file)
-        if locked and locked != uml.EDITING and (not file or locked != uml.digest(file)):
-            problems.append(f"已锁定的 {uml.DIAGRAM} 被修改或删除，请恢复或确认后执行 --revise-design。")
-        elif file:
+        if uml.diagram_path(ROOT):
             if err := _run([*CHECK, "--design"], min(cfg["gate"]["timeout"], 30)):
                 problems.append(err)
         return "\n\n".join(problems)

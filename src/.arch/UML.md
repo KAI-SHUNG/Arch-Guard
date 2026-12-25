@@ -47,10 +47,8 @@ flowchart TD
 2. **组件级箭头**（`Catalog --> Inventory`）：用于更精细的模块级授权，或同一逻辑包内部组件之间的依赖（同包内组件不会自动互通，需显式连线）。
 3. **模块覆盖（支持分阶段迭代）**：代码里实际存在的 `modules/*` 业务模块必须在图中声明；图中提前规划但尚未开工的模块不会报错，允许先定全盘架构再逐个模块落地。
 
-## 校验与锁定命令
+## 校验与保护机制（零手动状态）
 
-以下命令均基于 `python .arch/arch_check.py`：
-
-- `--design`：编码前校验 `architecture/components.mmd` 的语法、包/组件级无环性（允许源码尚未创建）。
-- `--lock-design`：校验并锁定当前组件图快照（保存在 `.arch/.state/design`），随后开始编码。已提交到 `HEAD` 的图默认视为锁定。
-- `--revise-design`：调整功能分层或新增依赖方向时，先取得维护者确认再解锁修改，改完重新 `--lock-design`。
+- `python .arch/arch_check.py --design`：仅校验 `architecture/components.mmd` 的语法与包/组件两级无环性。
+- **修改保护**：`architecture/components.mmd` 纳入编辑前保护（`PreToolUse`）——思考或实现阶段擅自改图会直接拦截或弹窗请求维护者确认；规划阶段由维护者同意后修改。
+- **按事实触发门禁**：仅修改图或文档时，`Stop` 仅校验 `--design`，不跑代码与测试门禁；修改 `.rs` 或 `Cargo.toml` 时自动运行全量检查。

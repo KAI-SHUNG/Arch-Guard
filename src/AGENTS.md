@@ -5,8 +5,9 @@
 ## 1. 包/部件图（仅在启用 UML 时）
 
 当 `.arch/config.toml` 中 `[uml] required = true` 或存在 `architecture/components.mmd` 时，先读 `.arch/UML.md`：
-- **新建/扩展模块边界**：先更新 `architecture/components.mmd`（Mermaid），运行 `python .arch/arch_check.py --design` 校验，确认后运行 `--lock-design` 再写代码。
-- **已有项目改动边界**：先说明影响并取得维护者确认，执行 `--revise-design` 修改后重新 `--lock-design`。不得为通过检查私自改图。
+- **思考与纯讨论**：不得擅自修改 `architecture/components.mmd`。
+- **规划与调整边界**：经维护者明确同意后更新 `architecture/components.mmd`（Mermaid），并运行 `python .arch/arch_check.py --design` 确认语法与包/组件两级无环。
+- **编码实现**：不得为通过检查私自改图，必须先向维护者说明影响并获准后再调整。
 
 ## 2. 由内而外、先测后写
 

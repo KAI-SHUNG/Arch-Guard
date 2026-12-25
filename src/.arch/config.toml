@@ -2,7 +2,7 @@
 # 仅填写需要调整的项，未写项沿用内置默认值。
 
 [uml]
-required = false    # true：编写 modules/ 代码前必须先创建并锁定 architecture/components.mmd
+required = false    # true：编写 modules/ 代码前必须先创建 architecture/components.mmd
 
 [rules]
 # 可选："error"（阻断）| "warn"（警告）| "off"（关闭）

@@ -211,7 +211,7 @@ def main() -> None:
     parser.add_argument("action", choices=["init", "upgrade"])
     parser.add_argument("target", nargs="?", type=Path, default=Path.cwd())
     parser.add_argument("--agent", action="append", choices=AGENTS, help="可重复指定多个客户端")
-    parser.add_argument("--uml", action="store_true", help="要求编写 modules/ 代码前先锁定 architecture/components.mmd")
+    parser.add_argument("--uml", action="store_true", help="要求编写 modules/ 代码前先创建 architecture/components.mmd")
     args = parser.parse_args()
     try:
         inst = Installer(args.target)
