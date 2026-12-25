@@ -1,10 +1,10 @@
 # Arch-Guard
 
-面向 **Rust Cargo Workspace** 模块化单体的轻量架构守卫，同时为开发者和 AI 编程助手（Antigravity、Codex、Claude Code）提供边界约束与自动门禁。
+面向 **Rust Cargo Workspace** 模块化单体的轻量架构守卫，只补齐 `rustc` 与 `clippy` 管不到的最后 4 件事，让开发者和 AI 编程助手（Antigravity、Codex、Claude Code）敢于像油画一样边写边重构，同时绝不写穿边界。
 
-- **零第三方依赖**：仅需 Python 3.11+ 标准库，直接配合 Cargo 与 Clippy 工作。
-- **聚焦核心红线**：只检查 Rust 编译器自身不强制的架构边界（模块内分层方向、跨模块只访 `lib.rs` 公开面、领域禁 IO/异步运行时、模块无环、单文件行数、`#[allow(...)]` 逃逸）。
-- **轻量包/部件图（可选）**：仅需一张 Mermaid 图 `architecture/components.mmd`，用于编码前划分功能分层与跨模块依赖，不绑死具体类型签名。
+- **零第三方依赖、零文档负担**：仅需 Python 3.11+ 标准库，不引入任务表、文档映射或重型流程。
+- **只守 4 件确定性硬边界**：① 单 crate 内分层与 `domain` 零 IO；② 宏观功能层单向依赖（可选 1 张 `architecture/components.mmd`）；③ 防 AI 逃逸检查（禁 `#[allow]`、保护配置与旧测试、`Stop` 自动跑门禁）；④ 单文件非空行上限防膨胀。
+- **先薄后厚、边写边改**：新模块从单文件层起步，不预先空建整套骨架；编码中发现边界别扭时鼓励当场修改构图草图，核心业务不变量落成自动化测试而非靠长篇文档同步。
 
 ---
 
@@ -142,29 +142,10 @@ flowchart TD
 ```
 
 ```sh
-python .arch/arch_check.py --design                           # 校验 components.mmd 与 spec-map.toml
-python .arch/arch_check.py --review-brief --crate modules/order  # 编码前只抽取目标模块的精准设计切片
-python .arch/arch_check.py --review-brief                     # 按 git 改动生成独立审查简报（带精确行号）
+python .arch/arch_check.py --design         # 仅校验包/部件图语法与包/组件两级无环
 ```
 
-启用后（零手动状态、按事实触发）：① `architecture/components.mmd` 与 `architecture/spec-map.toml` 受编辑前保护，非规划期触碰会拦截或请求维护者确认；② 代码里所有 `modules/*` 业务模块须在图中归属到对应功能包（规划中未开工的模块不报错）；③ 跨模块引用须符合图中的包级或组件级依赖方向；④ 仅讨论或改图时 `Stop` 不跑代码门禁，改了 `.rs` / `Cargo.toml` 自动触发全量检查。
-
-### 精准规范切片与只读子 Agent 审查（可选 `architecture/spec-map.toml`）
-
-静态检查管结构边界，而 SQL 表隔离、领域不变量与异常拒绝分支需要语义审查。项目可按需维护一份 `architecture/spec-map.toml`（不强制被映射文档的文件名，只需在 Markdown 中合理分标题），把每个 crate 映射到 `文件#标题前缀` 或 `文件:起始行-结束行`：
-
-```toml
-[global]
-sections = ["architecture/blueprint.md#数据库表命名空间"]
-
-[modules."modules/order"]
-sections = [
-  "architecture/blueprint.md#模块：modules/order",
-  "architecture/use-cases.md#订单编排",
-]
-```
-
-当本轮改动了 `.rs` 源码且静态检查与 `[gate].commands` 全部通过时，`Stop` 自动根据 `git diff` 命中的模块动态解析精确行号（`文件:L起始-L结束`），连同 `.arch/.state/task.md`（或用户原话）与五项红线清单写入 `.arch/.state/review-brief.md`，触发一次只读子 Agent 审查（同一代码快照只提醒一次，不死循环）。
+启用后（零手动状态、按事实触发）：① `architecture/components.mmd` 是轻草图而非死水泥，编码中发现划分不合理时可随时经维护者确认调整；② 代码里已实现的 `modules/*` 须在图中归属到对应功能包（规划中未开工的模块不报错）；③ 跨模块引用须符合图中的单向依赖；④ 纯讨论或改图时 `Stop` 不跑代码门禁，改了 `.rs` / `Cargo.toml` 自动触发全量检查。
 
 ---
 

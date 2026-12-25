@@ -5,8 +5,7 @@
   python .arch/arch_check.py                      # 全量检查
   python .arch/arch_check.py --changed HEAD       # 增量检查（跳过模块环）
   python .arch/arch_check.py --explain <file.rs>  # 查看文件归属与导入解析
-  python .arch/arch_check.py --design             # 校验 components.mmd 与 spec-map.toml
-  python .arch/arch_check.py --review-brief       # 输出本轮改动的精准设计切片与审查简报
+  python .arch/arch_check.py --design             # 校验 architecture/components.mmd 语法与无环性
 退出码：0 通过 / 1 存在错误 / 2 配置错误
 """
 from __future__ import annotations
@@ -25,13 +24,11 @@ if sys.version_info < (3, 11):
     sys.exit("arch_check 需要 Python 3.11+")
 import tomllib
 
-import spec_brief
 import uml
 
 # ---------------------------------------------------------------- built-in Rust defaults
 DEFAULT_CONFIG = {
     "uml": {"required": False},
-    "review": {"enabled": True, "max_chars": 12000},
     "rules": {
         "dependencies": "error",
         "cross_module": "error",
@@ -150,8 +147,6 @@ def parse_config(text: str, source: str = "config.toml") -> dict:
             raise ValueError(f"rules.{k} 应为 error、warn 或 off")
     if cfg["limits"]["file_lines"] < 1:
         raise ValueError("limits.file_lines 必须是正整数")
-    if cfg["review"]["max_chars"] < 1000:
-        raise ValueError("review.max_chars 须 >= 1000")
     gate = cfg["gate"]
     if gate["max_retries"] < 1 or not 1 <= gate["timeout"] <= 540:
         raise ValueError("gate.max_retries 须 >= 1 且 gate.timeout 须在 1–540 秒之间")
@@ -547,9 +542,7 @@ def main(argv: list[str] | None = None) -> int:
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--changed", metavar="BASE", help="增量检查相对 BASE 变更的 .rs 文件")
     mode.add_argument("--explain", metavar="FILE", help="查看文件的层归属与导入解析")
-    mode.add_argument("--design", action="store_true", help="校验 architecture/components.mmd 与 architecture/spec-map.toml")
-    mode.add_argument("--review-brief", action="store_true", help="按改动或 --crate 抽取精准设计切片与审查简报")
-    ap.add_argument("--crate", action="append", default=[], help="配合 --review-brief 指定 crate（如 modules/order），可重复")
+    mode.add_argument("--design", action="store_true", help="仅校验 architecture/components.mmd 语法与无环性")
     a = ap.parse_args(argv)
     root = a.root.resolve()
     try:
@@ -557,33 +550,10 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(f"arch_check: 配置错误 {exc}", file=sys.stderr)
         return 2
-    if a.review_brief:
-        try:
-            changed_set = git_changed(root, "HEAD") if not a.crate else None
-            changed_rs = sorted(p for p in (changed_set or ()) if p.endswith((".rs", "Cargo.toml")))
-            crates = a.crate or sorted({c for p in changed_rs if (c := crate_root(p))})
-            if not crates and not a.crate:
-                crates = sorted({c for f in Checker(root, cfg).walk() if f.suffix == ".rs"
-                                 if (rel := f.relative_to(root).as_posix()) and (c := crate_root(rel))})
-            res = spec_brief.build_brief(root, crates, changed_rs, max_chars=cfg["review"]["max_chars"])
-            if not res:
-                print(f"未命中任何规范切片（请核对 {spec_brief.SPEC_MAP} 或使用 --crate 指定目标）。")
-                return 0
-            print(res[0])
-            return 0
-        except (OSError, ValueError) as exc:
-            print(f"error[SpecMap] {exc}")
-            return 1
     try:
-        design = None if a.explain else uml.load_design(root, require_file=a.design and not spec_brief.map_path(root))
+        design = None if a.explain else uml.load_design(root, require_file=a.design)
         if a.design:
-            slices_n = spec_brief.validate_map(root)
-            msg = []
-            if design:
-                msg.append("Mermaid 包/部件图校验通过")
-            if slices_n:
-                msg.append(f"spec-map.toml {slices_n} 条切片锚点解析通过")
-            print("；".join(msg) + " ✓")
+            print("Mermaid 包/部件图校验通过 ✓")
             return 0
     except (OSError, ValueError) as exc:
         print(f"error[Diagram.Component] {exc}")

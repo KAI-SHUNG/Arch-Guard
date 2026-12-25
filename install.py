@@ -17,7 +17,7 @@ AGENTS = ("antigravity", "codex", "claude")
 MANIFEST = ".arch/manifest.json"
 BEGIN, END = "<!-- arch-guard:start -->", "<!-- arch-guard:end -->"
 SKILL = "skills/implement-feature/SKILL.md"
-MANAGED_CORE = ("arch_check.py", "uml.py", "spec_brief.py", "ARCHITECTURE.md", "UML.md", ".gitignore", "hooks/core.py")
+MANAGED_CORE = ("arch_check.py", "uml.py", "ARCHITECTURE.md", "UML.md", ".gitignore", "hooks/core.py")
 
 
 def encode_json(data) -> str:

@@ -26,8 +26,7 @@ def dispatch(data):
         if msg := core.feedback("antigravity", session):
             return {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
     if event == "Stop" and not child and data.get("terminationReason") == "NO_TOOL_CALL":
-        if reason := core.stop("antigravity", session, bool(data.get("continuationActive")),
-                               data.get("lastUserInput", "")):
+        if reason := core.stop("antigravity", session, bool(data.get("continuationActive"))):
             return {"decision": "continue", "reason": reason}
     return {}
 

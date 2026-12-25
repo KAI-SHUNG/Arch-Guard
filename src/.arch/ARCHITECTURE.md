@@ -1,7 +1,7 @@
 # Rust Workspace 模块化架构规范
 
 > 适用范围：中长期演进的 Rust 业务/IO 密集型服务与工具。
-> 规则由 `.arch/arch_check.py` 与 `.arch/config.toml` 执行；函数复杂度与代码风格交由 `cargo clippy`（`[workspace.lints]`）。
+> 理念：**边界硬、细节轻、允许边写边改**。本规范与 `.arch/arch_check.py` 只守 `rustc` 与 `clippy` 管不到的硬边界；拒绝过早设计——先按当下真实需求写最小单文件层，复杂度长出来再拆目录；核心业务不变量落成自动化测试（活规格），长篇前期设计文档只作参考草稿，不强求与代码逐行同步。
 
 ---
 
