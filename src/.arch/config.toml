@@ -4,6 +4,10 @@
 [uml]
 required = false    # true：编写 modules/ 代码前必须先创建 architecture/components.mmd
 
+[review]
+enabled = true      # true：存在 architecture/spec-map.toml 且修改 .rs 源码通过门禁后，Stop 注入只读子 Agent 审查简报
+max_chars = 12000   # 审查简报中设计切片最大字符数（>= 1000）
+
 [rules]
 # 可选："error"（阻断）| "warn"（警告）| "off"（关闭）
 dependencies = "error"       # Depend.Layer：层间依赖方向

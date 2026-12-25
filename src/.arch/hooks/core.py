@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".arch"))
 import arch_check
+import spec_brief
 import uml
 
 CHECK = ["python", ".arch/arch_check.py"]
@@ -53,10 +54,12 @@ def protect(paths, cwd) -> str:
             rel = (Path(cwd or ROOT) / raw).resolve().relative_to(ROOT).as_posix()
         except (ValueError, OSError):
             continue
+        if rel == spec_brief.TASK_FILE:
+            continue
         if _is_protected(rel, prot):
             return f"{rel} 是受保护的配置或已提交测试。请先说明理由并交由维护者确认。"
-        if rel == uml.DIAGRAM and not prot["allow_protected_changes"]:
-            return f"{rel} 是架构图，非规划变更禁止擅自修改；若本次需调整架构设计，请维护者确认。"
+        if rel in (uml.DIAGRAM, spec_brief.SPEC_MAP) and not prot["allow_protected_changes"]:
+            return f"{rel} 是架构设计文件，非规划变更禁止擅自修改；若本次需调整设计或切片映射，请维护者确认。"
         try:
             if uml_req and (arch_check.classify(rel) or (None, None))[1] and not uml.diagram_path(ROOT):
                 return f"已启用架构图，请先规划并创建 {uml.DIAGRAM}，再编写 modules/ 业务代码。"
@@ -117,15 +120,51 @@ def _dirty_paths() -> list[str] | None:
     return out
 
 
-def _has_rust_sources() -> bool:
+def _all_rust_files() -> list[str]:
+    out = []
     for d, dirs, fs in os.walk(ROOT):
         dirs[:] = [x for x in dirs if x not in arch_check.EXCLUDE_DIRS]
-        if any(f.endswith(".rs") for f in fs):
-            return True
-    return False
+        for f in fs:
+            if f.endswith(".rs"):
+                out.append((Path(d) / f).relative_to(ROOT).as_posix())
+    return out
 
 
-def gate(cfg: dict) -> str:
+def _review_prompt(host: str, session: str, cfg: dict, code_files: list[str], user_input: str) -> str:
+    if not cfg["review"]["enabled"] or not spec_brief.map_path(ROOT):
+        return ""
+    crates = sorted({c for p in code_files if (c := arch_check.crate_root(p))})
+    if not crates:
+        return ""
+    try:
+        res = spec_brief.build_brief(
+            ROOT, crates, code_files, user_input=user_input, max_chars=cfg["review"]["max_chars"]
+        )
+    except (OSError, ValueError) as exc:
+        return f"error[SpecMap] {exc}"
+    if not res:
+        return ""
+    brief_text, slices = res
+    snap = spec_brief.snapshot_digest(ROOT, code_files)
+    marker = _state_path(host, session, "review")
+    if marker.exists() and marker.read_text(encoding="utf-8").strip() == snap:
+        return ""
+    brief_path = ROOT / spec_brief.BRIEF_FILE
+    brief_path.parent.mkdir(parents=True, exist_ok=True)
+    brief_path.write_text(brief_text, encoding="utf-8")
+    marker.write_text(snap, encoding="utf-8")
+    anchors = "\n".join(f"  - `{s.path}:L{s.start}-L{s.end}`（{s.heading}）" for s in slices)
+    return (
+        "静态架构检查与门禁命令已全部通过，请在交付前派发一个【独立只读子 Agent】完成语义审查：\n"
+        f"1. 审查简报已生成到 `{spec_brief.BRIEF_FILE}`（包含本轮范围、改动文件、精准设计切片与五项红线清单）；\n"
+        "2. 命中的精准规范区域：\n"
+        f"{anchors}\n"
+        "3. 请将 `.arch/.state/review-brief.md`、本轮 `git diff` 与真实测试输出交给只读子 Agent（不要附带你的完成总结）；\n"
+        "4. 若子 Agent 指出 `FAIL` 或关键 `UNVERIFIED`，修复并复测后交付；若为 `PASS`，在最终回复中附上审查依据。"
+    )
+
+
+def gate(host: str, session: str, cfg: dict, user_input: str = "") -> str:
     problems = []
     diff = _git("diff", "--no-renames", "--relative", "--name-only", "-z", "HEAD", "--", ".")
     if diff:
@@ -135,23 +174,26 @@ def gate(cfg: dict) -> str:
             problems.append("相对 HEAD 有受保护改动，请核对并交由维护者审核：" + ", ".join(blocked))
 
     dirty = _dirty_paths()
+    code_files: list[str] = []
     if dirty is not None:
         if not dirty and not problems:
             return ""
-        code_changed = any(p.endswith(".rs") or p.endswith("Cargo.toml") for p in dirty)
-        diagram_changed = uml.DIAGRAM in dirty
-        if not code_changed and not diagram_changed:
+        code_files = [p for p in dirty if p.endswith((".rs", "Cargo.toml"))]
+        design_changed = any(p in (uml.DIAGRAM, spec_brief.SPEC_MAP) for p in dirty)
+        if not code_files and not design_changed:
             return "\n\n".join(problems)
-        if diagram_changed and not code_changed:
-            if uml.diagram_path(ROOT):
+        if design_changed and not code_files:
+            if uml.diagram_path(ROOT) or spec_brief.map_path(ROOT):
                 if err := _run([*CHECK, "--design"], min(cfg["gate"]["timeout"], 30)):
                     problems.append(err)
             return "\n\n".join(problems)
-    elif not _has_rust_sources():
-        if uml.diagram_path(ROOT):
-            if err := _run([*CHECK, "--design"], min(cfg["gate"]["timeout"], 30)):
-                problems.append(err)
-        return "\n\n".join(problems)
+    else:
+        code_files = _all_rust_files()
+        if not code_files:
+            if uml.diagram_path(ROOT) or spec_brief.map_path(ROOT):
+                if err := _run([*CHECK, "--design"], min(cfg["gate"]["timeout"], 30)):
+                    problems.append(err)
+            return "\n\n".join(problems)
 
     end = time.monotonic() + cfg["gate"]["timeout"]
     for cmd in [CHECK, *cfg["gate"]["commands"]]:
@@ -161,22 +203,26 @@ def gate(cfg: dict) -> str:
             break
         if err := _run(cmd, remaining):
             problems.append(err)
-    return "\n\n".join(problems)
+    if problems:
+        return "\n\n".join(problems)
+    if any(p.endswith(".rs") for p in code_files):
+        return _review_prompt(host, session, cfg, code_files, user_input)
+    return ""
 
 
-def stop(host: str, session: str, continuing: bool) -> str:
+def stop(host: str, session: str, continuing: bool, user_input: str = "") -> str:
     path = _state_path(host, session, "stop")
     count = int(path.read_text(encoding="utf-8")) if continuing and path.exists() else 0
     try:
         cfg = arch_check.load_config(ROOT / ".arch")
-        problem, limit = gate(cfg), cfg["gate"]["max_retries"]
+        problem, limit = gate(host, session, cfg, user_input), cfg["gate"]["max_retries"]
     except (OSError, ValueError) as exc:
         problem, limit = f"无法执行项目检查：{exc}", 1
     if not problem or count >= limit:
         path.unlink(missing_ok=True)
         return ""
     path.write_text(str(count + 1), encoding="utf-8")
-    return f"[Arch-Guard {count + 1}/{limit}] 检查未通过，请修复后重试或如实报告阻塞：\n{problem}"
+    return f"[Arch-Guard {count + 1}/{limit}] 门禁未放行，请处理后重试或如实报告阻塞：\n{problem}"
 
 
 def serve(dispatch) -> None:

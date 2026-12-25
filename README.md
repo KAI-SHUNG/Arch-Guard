@@ -142,10 +142,29 @@ flowchart TD
 ```
 
 ```sh
-python .arch/arch_check.py --design         # 仅校验包/部件图语法与包/组件两级无环
+python .arch/arch_check.py --design                           # 校验 components.mmd 与 spec-map.toml
+python .arch/arch_check.py --review-brief --crate modules/order  # 编码前只抽取目标模块的精准设计切片
+python .arch/arch_check.py --review-brief                     # 按 git 改动生成独立审查简报（带精确行号）
 ```
 
-启用后（零手动状态、按事实触发）：① `architecture/components.mmd` 受编辑前保护，非规划期触碰会拦截或请求维护者确认；② 代码里所有 `modules/*` 业务模块须在图中归属到对应功能包（规划中未开工的模块不报错）；③ 跨模块引用须符合图中的包级或组件级依赖方向；④ 仅讨论或改图时 `Stop` 不跑代码门禁，改了 `.rs` / `Cargo.toml` 自动触发全量检查。
+启用后（零手动状态、按事实触发）：① `architecture/components.mmd` 与 `architecture/spec-map.toml` 受编辑前保护，非规划期触碰会拦截或请求维护者确认；② 代码里所有 `modules/*` 业务模块须在图中归属到对应功能包（规划中未开工的模块不报错）；③ 跨模块引用须符合图中的包级或组件级依赖方向；④ 仅讨论或改图时 `Stop` 不跑代码门禁，改了 `.rs` / `Cargo.toml` 自动触发全量检查。
+
+### 精准规范切片与只读子 Agent 审查（可选 `architecture/spec-map.toml`）
+
+静态检查管结构边界，而 SQL 表隔离、领域不变量与异常拒绝分支需要语义审查。项目可按需维护一份 `architecture/spec-map.toml`（不强制被映射文档的文件名，只需在 Markdown 中合理分标题），把每个 crate 映射到 `文件#标题前缀` 或 `文件:起始行-结束行`：
+
+```toml
+[global]
+sections = ["architecture/blueprint.md#数据库表命名空间"]
+
+[modules."modules/order"]
+sections = [
+  "architecture/blueprint.md#模块：modules/order",
+  "architecture/use-cases.md#订单编排",
+]
+```
+
+当本轮改动了 `.rs` 源码且静态检查与 `[gate].commands` 全部通过时，`Stop` 自动根据 `git diff` 命中的模块动态解析精确行号（`文件:L起始-L结束`），连同 `.arch/.state/task.md`（或用户原话）与五项红线清单写入 `.arch/.state/review-brief.md`，触发一次只读子 Agent 审查（同一代码快照只提醒一次，不死循环）。
 
 ---
 

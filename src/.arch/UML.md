@@ -49,6 +49,7 @@ flowchart TD
 
 ## 校验与保护机制（零手动状态）
 
-- `python .arch/arch_check.py --design`：仅校验 `architecture/components.mmd` 的语法与包/组件两级无环性。
-- **修改保护**：`architecture/components.mmd` 纳入编辑前保护（`PreToolUse`）——思考或实现阶段擅自改图会直接拦截或弹窗请求维护者确认；规划阶段由维护者同意后修改。
-- **按事实触发门禁**：仅修改图或文档时，`Stop` 仅校验 `--design`，不跑代码与测试门禁；修改 `.rs` 或 `Cargo.toml` 时自动运行全量检查。
+- `python .arch/arch_check.py --design`：校验 `architecture/components.mmd`（语法与包/组件两级无环）以及 `architecture/spec-map.toml`（若存在，核验全部 `文件#标题` 锚点可解析）。
+- `python .arch/arch_check.py --review-brief [--crate modules/<biz>]`：按 `architecture/spec-map.toml` 动态抽出精确到 `文件:L起始-L结束` 的设计规范切片与五项红线清单，供编码前精读或交付前注入只读子 Agent。
+- **修改保护**：`architecture/components.mmd` 与 `architecture/spec-map.toml` 均受编辑前保护（`PreToolUse`）；`.arch/.state/task.md` 允许主 Agent 自由写入本轮 3–5 行焦点目标与“暂不做”范围（不进 git）。
+- **按事实触发门禁**：仅修改图/映射表/文档时，`Stop` 仅校验 `--design`，不跑代码与测试门禁；修改 `.rs` 且全部静态/测试门禁通过后，若命中 `spec-map.toml`，`Stop` 会对当前代码快照注入一次只读子 Agent 审查简报（`.arch/.state/review-brief.md`）。

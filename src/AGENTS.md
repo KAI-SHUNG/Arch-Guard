@@ -11,13 +11,15 @@
 
 ## 2. 由内而外、先测后写
 
-1. **先定范围**：读目标模块的 `src/lib.rs`、`domain` 端口与 `apps/` 装配，明确归属模块和受影响层。
+1. **先定范围**：读目标模块的 `src/lib.rs`、`domain` 端口与 `apps/` 装配，明确归属模块和受影响层。若项目维护了 `architecture/spec-map.toml`：
+   - 先运行 `python .arch/arch_check.py --review-brief --crate modules/<biz>` 只读取本模块命中的精准规范切片；
+   - 实现前在 `.arch/.state/task.md`（不进 git）简记 3–5 行本轮焦点（目标、验收要点、本轮暂不做项），防止事后审查把未开工的后续需求误判为漏实现。
 2. **由内而外推进**：只处理本次涉及的层，顺序为 `crates/protocol` → `domain` → `usecases` → `infra` → `api` / `lib.rs` → `apps/*`。
 3. **测试先行**：
    - 修 Bug：先写复现失败测试，再修复并保留测试。
    - `domain` 与 `usecases`：先写纯内存单测 / 内存 Fake 用例测试，跑绿后再外扩到 `infra` 与 `api` 集成/契约测试。
    - 每完成一层跑一次 `python .arch/arch_check.py --changed HEAD`。
-4. **终检交付**：结束前执行 `python .arch/arch_check.py`、项目 `cargo clippy` 与 `cargo test --workspace`，复核 `git status` 后报告结果。
+4. **终检交付**：结束前执行 `python .arch/arch_check.py`、项目 `cargo clippy` 与 `cargo test --workspace`。若 `Stop` 触发只读子 Agent 审查，按 `.arch/.state/review-brief.md` 派发独立只读子 Agent 核查（不附带主 Agent 总结），修复发现的问题后报告结果。
 
 ## 3. 红线
 
